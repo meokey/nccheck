@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nccheck"
-version = "0.3.3"
+version = "0.3.4"
 description = "Pre-flight checker for CNC programs (NC files) against a measured machine envelope"
 readme = "README.md"
 requires-python = ">=3.10"

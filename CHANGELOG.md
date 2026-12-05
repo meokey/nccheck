@@ -5,6 +5,21 @@
 
 User-visible changes per release, newest first.
 
+## 0.3.4 — 新增机型 / New machine model
+
+- 新增机型插件 **NestWorks C500**（厂商公布值：工作区
+  240 × 210 mm、主轴上限 18,000 RPM、运动速度上限
+  5,000 mm/min）。官方未公布的数据（对刀仪位置、Z 工
+  作高度等）不建模，对应检查如实跳过；装 ATC 的机器工
+  作区更小，插件内注明、可用单机插件收窄。
+  New model plugin: **NestWorks C500** (vendor-published
+  values: 240 × 210 mm working area, 18,000 RPM spindle
+  cap, 5,000 mm/min motion-speed cap). Data the vendor
+  does not publish (tool-setter position, Z work height)
+  is not modelled and the dependent checks skip honestly;
+  ATC-fitted machines have a smaller working area — noted
+  in the plugin and narrowable via a unit plugin.
+
 ## 0.3.3 — 插件式配置 / Plugin-style configs
 
 - 机型与单机改为**插件**：`config/models/<id>.json` 一个机
