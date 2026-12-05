@@ -31,14 +31,22 @@ vendor-published values         your unit's measured overrides
 ```
 
 - **机型插件**：一个机型一份，带该机型的身份块（品牌/型
-  号/变体）与全套参数——厂商公布值与名义兜底值。出厂两
-  份：`makera-z1pro`（真实机型层）与 `example-z1`（虚构示
-  例，数值全是占位）。
+  号/变体）与全套参数——厂商公布值与名义兜底值。出厂三
+  份：`makera-z1pro` 与 `nestworks-c500`（真实机型层）与
+  `example-z1`（虚构示例，数值全是占位）。
+  `nestworks-c500` 只带厂商公布的行程与限值；该机型未公
+  布对刀仪位置，相应的禁区检查在这一层不启用（见插件文
+  件内的说明）。
   A **model plugin** carries one model's identity block
   (brand / model / variant) and its full parameter set —
-  vendor-published and nominal fallback values. Two ship:
-  `makera-z1pro` (a real model layer) and `example-z1` (a
-  fictional example; every number is a placeholder).
+  vendor-published and nominal fallback values. Three
+  ship: `makera-z1pro` and `nestworks-c500` (real model
+  layers) and `example-z1` (a fictional example; every
+  number is a placeholder). `nestworks-c500` carries the
+  vendor-published envelope and limits only; the vendor
+  does not publish the tool-setter position, so the
+  setter-zone checks stay disabled at that layer (see the
+  notes inside the plugin file).
 - **单机插件**：一台实机一份，带它自己的身份块、可选的
   `extends`、以及**只有与机型层不同**的字段（实测值、
   `tl0_anchor`、私有阈值）。
