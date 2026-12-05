@@ -1,0 +1,630 @@
+"""Command line interface.
+
+Usage:
+    nccheck FILE.nc [--machine PLUGIN] [--units-dir DIR]
+            [--config REGISTRY.json] [--db LIBRARY.db]
+            [--stock-thickness MM] [--skin MM] [--margin MM]
+            [--blank-north MM] [--blank-east MM] [--blank-west MM]
+            [--blank-polygon FILE.json] [--min-tool-y MM]
+            [--obstacle [NAME:]XMIN,YMIN,XMAX,YMAX,TOP]...
+            [--obstacles-json FILE.json] [--gantry-margin MM]
+            [--tool-oal-json FILE.json] [--lang en|zh]
+            [--format text|json]
+    nccheck audit RUNLOG.md [--machine PLUGIN] [--units-dir DIR]
+            [--config REGISTRY.json] [--tl0-out EVIDENCE.json]
+            [--lang en|zh] [--format text|json]
+
+--machine names a machine plugin (a plugin id, a plugin file, or
+a plain registry JSON); --config is its legacy alias. With no
+selection, the registry is auto-matched against the checked
+file's declared machine, else the single discovered unit plugin
+is used.
+
+Exit code is 1 when any check (or audit finding) FAILs, otherwise 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .checks import Obstacle, Options, run_checks
+from .i18n import resolve_locale, set_locale, t
+from .library import Library, discover_library
+from .parser import parse_program, scan_declared_machine
+from .plugins import PluginError, resolve_registry
+from .registry import Registry
+from .runlog import audit_runlog, fmt, parse_runlog, stickout_evidence
+from .supplement import load_oal_supplement
+
+TOOL_DIR = Path(__file__).resolve().parents[2]
+# Repository content root for library discovery. In the
+# development tree this tool sits inside a larger content
+# repository (marked by its 05-projects directory) and the
+# tool-library snapshot lives elsewhere in it, so the parent is
+# the search root there. A standalone checkout has no such
+# parent content: the search then stays inside the tool tree
+# instead of walking the whole parent directory.
+_parents = TOOL_DIR.parents
+_parent = _parents[1] if len(_parents) > 1 else TOOL_DIR
+SEARCH_ROOT = _parent if (_parent / "05-projects").is_dir() \
+    else TOOL_DIR
+
+
+def _selection(args) -> str | None:
+    """The user's machine selection: --machine wins over its
+    legacy alias --config."""
+    return getattr(args, "machine", None) or \
+        getattr(args, "config", None)
+
+
+def _resolve(args, declared=None) -> Registry:
+    return resolve_registry(
+        _selection(args), declared=declared,
+        units_dir=getattr(args, "units_dir", None))
+
+
+def _plugin_header_lines(reg) -> list[str]:
+    """Report-header lines naming the resolved plugin chain and
+    the model-binding outcome (empty for a plain registry file)."""
+    chain = reg.plugin_chain
+    if chain is None or (chain.unit_id is None and
+                         chain.model_id is None):
+        return []
+    lines = [t("cli.line_plugins", chain=chain.describe())]
+    if chain.binding == "inherited":
+        note = t("plugin.binding_inherited",
+                 declared=chain.declared_model or "?",
+                 model=chain.model_id)
+    elif chain.binding == "standalone":
+        note = t("plugin.binding_standalone",
+                 declared=chain.declared_model or "?")
+    elif chain.binding == "model":
+        note = t("plugin.binding_model_only", model=chain.model_id)
+    else:
+        note = None
+    if note:
+        lines.append(t("cli.line_binding", note=note))
+    return lines
+
+
+def _plugins_json(reg) -> dict | None:
+    return reg.plugin_chain.as_dict() if reg.plugin_chain else None
+
+
+def _resolve_stock(prog, lib, cli_value):
+    """Stock thickness priority: command line > file header > library
+    material spec. Returns (value, source description)."""
+    if cli_value is not None:
+        return cli_value, t("cli.stock_cli")
+    if prog.stock and prog.stock.get("height"):
+        return prog.stock["height"], t("cli.stock_header")
+    if lib is not None and prog.material_name:
+        spec = lib.material_spec(prog.material_name)
+        if spec and spec.get("height"):
+            return float(spec["height"]), t(
+                "cli.stock_library", name=prog.material_name,
+                table=spec['source_table'])
+    return None, t("cli.stock_none")
+
+
+def _load_obstacles(args, ap) -> list[Obstacle]:
+    obstacles: list[Obstacle] = []
+    for i, raw in enumerate(args.obstacle):
+        name, _, nums = raw.partition(":")
+        if not nums:
+            name, nums = t("name.obstacle_n", n=i + 1), name
+        vals = [float(v) for v in nums.split(",")]
+        if len(vals) != 5:
+            ap.error(t("cli.obstacle_error", raw=raw))
+        obstacles.append(Obstacle(name.strip(), *vals))
+    if args.obstacles_json:
+        for j, item in enumerate(json.loads(Path(
+                args.obstacles_json).read_text(encoding="utf-8"))):
+            obstacles.append(Obstacle(
+                str(item.get("name", t("name.obstacle_n", n=j + 1))),
+                float(item["xmin"]), float(item["ymin"]),
+                float(item["xmax"]), float(item["ymax"]),
+                float(item["top"])))
+    return obstacles
+
+
+def _resolve_oal_path(args, reg) -> Path | None:
+    """OAL supplement discovery: beside the resolved registry's
+    own file; for a plugin chain, also the plugin directories and
+    the config root they live under (units/, models/, config/)."""
+    if args.tool_oal_json:
+        return Path(args.tool_oal_json)
+    dirs: list[Path] = []
+    if reg.source_path is not None:
+        dirs.append(reg.source_path.parent)
+    if reg.plugin_chain is not None:
+        for p in (reg.plugin_chain.unit_path,
+                  reg.plugin_chain.model_path):
+            if p is not None:
+                dirs.extend([p.parent, p.parent.parent])
+    seen: list[Path] = []
+    for d in dirs:
+        if d not in seen:
+            seen.append(d)
+    for d in seen:
+        candidate = d / "tool-oal.private.json"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _checks_json(results) -> list[dict]:
+    return [
+        {"id": r.check_id, "title": r.title, "status": r.status,
+         "data": r.data,
+         "findings": [
+             {"severity": f.severity, "line": f.line,
+              "message": f.message} for f in r.findings]}
+        for r in results]
+
+
+_SOURCE_KEYS = {
+    "measured": "identity.source.measured",
+    "vendor-published": "identity.source.vendor",
+    "example": "identity.source.example",
+}
+
+
+def _identity_line(reg) -> str:
+    """The report-header line binding the registry's parameters to
+    the machine they belong to (identity + parameter source)."""
+    ident = reg.identity
+    name = ident.label() if ident.known else t("identity.unknown")
+    src = ident.parameter_source
+    src_label = t(_SOURCE_KEYS[src]) if src in _SOURCE_KEYS else (
+        src or t("identity.source.unknown"))
+    return t("cli.line_identity", identity=name, source=src_label)
+
+
+def _print_results(results) -> None:
+    for r in results:
+        print(f"[{r.status:4}] {r.check_id}: {r.title}")
+        for f in r.findings:
+            loc = t("cli.finding_loc", line=f.line) if f.line else ""
+            print(f"       {f.severity}: {f.message}{loc}")
+
+
+def _run_project(args, ap) -> int:
+    """Project-file (.mks / .prj) flow: one report section per
+    (setup, operation), stock auto-loaded from the project, plate
+    checks only with a user-supplied placement. The registry is
+    resolved after the project loads, so its declared machine
+    identity can drive plugin auto-matching."""
+    from .mks import (MksError, load_project, project_notes,
+                      run_project_checks)
+    source = discover_library(args.db, SEARCH_ROOT)
+    lib = Library(source) if source is not None else None
+    try:
+        try:
+            project = load_project(Path(args.file))
+        except MksError as exc:
+            print(f"nccheck: {exc}", file=sys.stderr)
+            return 2
+        try:
+            reg = _resolve(args, declared=project.machine_identity)
+        except PluginError as exc:
+            print(f"nccheck: {exc}", file=sys.stderr)
+            return 2
+        config_path = reg.source_path or Path("(registry)")
+        polygon = None
+        if args.blank_polygon:
+            polygon = json.loads(
+                Path(args.blank_polygon).read_text(encoding="utf-8"))
+        obstacles = _load_obstacles(args, ap)
+        oal_path = _resolve_oal_path(args, reg)
+        tool_oal = load_oal_supplement(oal_path) \
+            if oal_path is not None else None
+        opts = Options(
+            stock_thickness=args.stock_thickness,
+            stock_source=t("cli.stock_project"),
+            skin_allowance=args.skin, setter_margin=args.margin,
+            blank_north=args.blank_north, blank_east=args.blank_east,
+            blank_west=args.blank_west, blank_polygon=polygon,
+            min_tool_y=args.min_tool_y, obstacles=obstacles,
+            gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+        placement = (args.place_x, args.place_y) \
+            if args.place_x is not None else None
+        per_op, consistency = run_project_checks(
+            project, reg, lib, opts, placement)
+        notes = project_notes(project)
+    finally:
+        if lib is not None:
+            lib.close()
+
+    failed = consistency.status == "FAIL" or \
+        any(verdict == "FAIL" for _op, _r, verdict in per_op)
+    stock_h = project.stock[2] if project.stock else None
+    if args.format == "json":
+        payload = {
+            "file": args.file,
+            "format": "mks" if project.has_bin or
+            Path(args.file).suffix.lower() == ".mks" else "prj",
+            "machine": reg.name,
+            "machine_identity": reg.identity.as_dict(),
+            "plugins": _plugins_json(reg),
+            "config": str(config_path),
+            "tool_data_source": source.describe() if source else None,
+            "oal_supplement": str(oal_path) if oal_path else None,
+            "stock": ({"length": project.stock[0],
+                       "width": project.stock[1],
+                       "height": project.stock[2]}
+                      if project.stock else None),
+            "stock_source": t("cli.stock_project"),
+            "placement": ({"x": placement[0], "y": placement[1]}
+                          if placement else None),
+            "notes": [message for _sev, message in notes],
+            "operations": [
+                {"setup": op.setup_name, "setup_uuid": op.setup_uuid,
+                 "name": op.name, "type": op.op_type,
+                 "tool_number": op.tool.number if op.tool else None,
+                 "checks": _checks_json(results),
+                 "verdict": verdict}
+                for op, results, verdict in per_op],
+            "tool_consistency": _checks_json([consistency])[0],
+            "verdict": "FAIL" if failed else "PASS",
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"nccheck: {args.file}")
+        print(t("cli.line_machine", name=reg.name,
+                file=config_path.name))
+        print(_identity_line(reg))
+        for line in _plugin_header_lines(reg):
+            print(line)
+        print(t("cli.line_db",
+                value=source.describe() if source
+                else t("cli.value.not_found")))
+        print(t("cli.line_oal",
+                value=oal_path if oal_path else t("cli.value.none")))
+        print(t("cli.line_stock",
+                value=stock_h if stock_h is not None
+                else t("cli.value.unknown"),
+                source=t("cli.stock_project")))
+        print(t("cli.line_project", setups=len(project.setups),
+                ops=len(project.operations)))
+        for _sev, message in notes:
+            print(t("cli.note", note=message))
+        print()
+        for op, results, _verdict in per_op:
+            tool_label = t("cli.value.none")
+            if op.tool is not None:
+                tool_label = f"T{op.tool.number}" \
+                    if op.tool.number is not None \
+                    else (op.tool.name or tool_label)
+            print(t("cli.op_header", setup=op.setup_name, op=op.name,
+                    type=op.op_type if op.op_type is not None else "?",
+                    tool=tool_label))
+            _print_results(results)
+            print()
+        print(t("cli.cross_op_header"))
+        _print_results([consistency])
+        print()
+        print(t("cli.verdict",
+                verdict='FAIL' if failed else 'PASS'))
+    return 1 if failed else 0
+
+
+def _first_positional(argv: list[str]) -> tuple[int, str] | None:
+    """(index, token) of the first bare (non-option) token,
+    skipping the value of a leading --lang; used to spot the
+    'audit' subcommand before the file-check parser sees the
+    arguments."""
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--lang":
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return i, tok
+    return None
+
+
+def _run_audit_cli(argv: list[str]) -> int:
+    """Run-log audit flow: `nccheck audit RUNLOG.md ...` (the
+    'audit' token itself has already been removed from argv)."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--lang", default=None)
+    pre_args, _ = pre.parse_known_args(argv)
+    set_locale(resolve_locale(pre_args.lang))
+    ap = argparse.ArgumentParser(
+        prog="nccheck audit", description=t("audit.description"))
+    ap.add_argument("file", help=t("audit.help.file"))
+    ap.add_argument("--lang", default=None,
+                    choices=("en", "zh"), help=t("cli.help.lang"))
+    ap.add_argument("--config", default=None, help=t("cli.help.config"))
+    ap.add_argument("--machine", default=None,
+                    help=t("audit.help.machine"))
+    ap.add_argument("--units-dir", default=None,
+                    help=t("cli.help.units_dir"))
+    ap.add_argument("--tl0-out", default=None,
+                    help=t("audit.help.tl0_out"))
+    ap.add_argument("--format", choices=("text", "json"), default="text")
+    args = ap.parse_args(argv)
+
+    try:
+        reg = _resolve(args)
+    except PluginError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
+    config_path = reg.source_path or Path("(registry)")
+    try:
+        text = Path(args.file).read_text(encoding="utf-8",
+                                         errors="replace")
+    except OSError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
+    report = audit_runlog(parse_runlog(text), reg)
+    log = report.log
+
+    tl0_written: str | None = None
+    tl0_note: str | None = None
+    if args.tl0_out:
+        if report.stickout is not None:
+            Path(args.tl0_out).write_text(
+                json.dumps(stickout_evidence(report, reg), indent=2,
+                           ensure_ascii=False) + "\n",
+                encoding="utf-8")
+            tl0_written = args.tl0_out
+        else:
+            tl0_note = t("audit.tl0_out_no_anchor")
+
+    verdict = "FAIL" if report.failed else "PASS"
+    if args.format == "json":
+        payload = {
+            "file": args.file,
+            "mode": "audit",
+            "machine": reg.name,
+            "machine_identity": reg.identity.as_dict(),
+            "plugins": _plugins_json(reg),
+            "config": str(config_path),
+            "extracted": {
+                "tl0": [
+                    {"tool": r.tool, "value": r.value, "date": r.date,
+                     "session": r.session, "line": r.line}
+                    for r in log.tl0],
+                "g54": [
+                    {"x": g.x, "y": g.y, "z": g.z, "line": g.line}
+                    for g in log.g54],
+                "prb": [
+                    {"x_machine": p.x, "y_machine": p.y, "z": p.z,
+                     "line": p.line} for p in log.prb],
+                "alarms": [
+                    {"session": a.session, "text": a.text,
+                     "line": a.line} for a in log.alarms],
+            },
+            "notes": report.notes,
+            "findings": [
+                {"severity": f.severity, "id": f.check_id,
+                 "message": f.message, "line": f.line}
+                for f in report.findings],
+            "stickout": (
+                [{"tool_number": e.tool, "tl0": e.tl0, "date": e.date,
+                  "session": e.session, "stickout_mm": e.stickout_mm}
+                 for e in report.stickout]
+                if report.stickout is not None else None),
+            "tl0_out": tl0_written,
+            "verdict": verdict,
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"nccheck audit: {args.file}")
+        print(t("cli.line_machine", name=reg.name,
+                file=config_path.name))
+        print(_identity_line(reg))
+        for line in _plugin_header_lines(reg):
+            print(line)
+        print(t("audit.line_extracted",
+                tl0=len(log.tl0),
+                tools=len({r.tool for r in log.tl0}),
+                g54=len(log.g54), prb=len(log.prb),
+                alarms=len(log.alarms)))
+        for note in report.notes:
+            print(t("cli.note", note=note))
+        print()
+        for f in report.findings:
+            loc = t("cli.finding_loc", line=f.line) if f.line else ""
+            print(f"[{f.severity:4}] {f.check_id}: {f.message}{loc}")
+        if report.findings:
+            print()
+        print(t("audit.tl0_header"))
+        for r in sorted(log.tl0,
+                        key=lambda r: (r.tool, r.date or "", r.line)):
+            print(t("audit.tl0_entry", tool=r.tool, value=fmt(r.value),
+                    when=r.when()))
+        if report.stickout is not None and reg.tl0_anchor is not None:
+            anchor = reg.tl0_anchor
+            print()
+            print(t("audit.anchor_header", tool=anchor.tool_number,
+                    tl0=fmt(anchor.tl0), stickout=fmt(anchor.stickout_mm),
+                    k=fmt(anchor.offset)))
+            for e in report.stickout:
+                print(t("audit.stickout_entry", tool=e.tool,
+                        tl0=fmt(e.tl0), when=e.when(),
+                        stickout=fmt(e.stickout_mm)))
+        if tl0_written:
+            print(t("audit.tl0_out_written", path=tl0_written))
+        if tl0_note:
+            print(tl0_note)
+        print()
+        print(t("cli.verdict", verdict=verdict))
+    return 1 if report.failed else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    # The 'audit' subcommand is routed before the file-check parser:
+    # its first positional token decides.
+    raw = list(argv) if argv is not None else sys.argv[1:]
+    first = _first_positional(raw)
+    if first is not None and first[1] == "audit":
+        idx = first[0]
+        return _run_audit_cli(raw[:idx] + raw[idx + 1:])
+    # Resolve the output locale first (flag > env > default) so that
+    # even the parser's own help text follows it.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--lang", default=None)
+    pre_args, _ = pre.parse_known_args(argv)
+    set_locale(resolve_locale(pre_args.lang))
+    ap = argparse.ArgumentParser(
+        prog="nccheck", description=t("cli.description"))
+    ap.add_argument("file", help=t("cli.help.file"))
+    ap.add_argument("--lang", default=None,
+                    choices=("en", "zh"), help=t("cli.help.lang"))
+    ap.add_argument("--config", default=None, help=t("cli.help.config"))
+    ap.add_argument("--machine", default=None,
+                    help=t("cli.help.machine"))
+    ap.add_argument("--units-dir", default=None,
+                    help=t("cli.help.units_dir"))
+    ap.add_argument("--db", default=None, help=t("cli.help.db"))
+    ap.add_argument("--stock-thickness", type=float, default=None,
+                    help=t("cli.help.stock"))
+    ap.add_argument("--skin", type=float, default=None,
+                    help=t("cli.help.skin"))
+    ap.add_argument("--margin", type=float, default=None,
+                    help=t("cli.help.margin"))
+    ap.add_argument("--blank-north", type=float, default=None,
+                    help=t("cli.help.blank_north"))
+    ap.add_argument("--blank-east", type=float, default=None,
+                    help=t("cli.help.blank_east"))
+    ap.add_argument("--blank-west", type=float, default=0.0,
+                    help=t("cli.help.blank_west"))
+    ap.add_argument("--blank-polygon", default=None,
+                    help=t("cli.help.blank_polygon"))
+    ap.add_argument("--min-tool-y", type=float, default=None,
+                    help=t("cli.help.min_tool_y"))
+    ap.add_argument("--obstacle", action="append", default=[],
+                    metavar="[NAME:]XMIN,YMIN,XMAX,YMAX,TOP",
+                    help=t("cli.help.obstacle"))
+    ap.add_argument("--obstacles-json", default=None,
+                    help=t("cli.help.obstacles_json"))
+    ap.add_argument("--gantry-margin", type=float, default=None,
+                    help=t("cli.help.gantry_margin"))
+    ap.add_argument("--tool-oal-json", default=None,
+                    help=t("cli.help.tool_oal"))
+    ap.add_argument("--place-x", type=float, default=None,
+                    help=t("cli.help.place_x"))
+    ap.add_argument("--place-y", type=float, default=None,
+                    help=t("cli.help.place_y"))
+    ap.add_argument("--format", choices=("text", "json"), default="text")
+    args = ap.parse_args(argv)
+
+    is_project = Path(args.file).suffix.lower() in (".mks", ".prj")
+    if (args.place_x is None) != (args.place_y is None):
+        ap.error(t("cli.place_pair_error"))
+    if args.place_x is not None and not is_project:
+        ap.error(t("cli.place_nc_error"))
+
+    if is_project:
+        return _run_project(args, ap)
+    text = Path(args.file).read_text(encoding="utf-8", errors="replace")
+    try:
+        reg = _resolve(args, declared=scan_declared_machine(text))
+    except PluginError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
+    config_path = reg.source_path or Path("(registry)")
+    prog = parse_program(text, reg.g54_offset, reg.plate_top_machine_z)
+
+    source = discover_library(args.db, SEARCH_ROOT)
+    lib = Library(source) if source is not None else None
+    try:
+        ts, ts_source = _resolve_stock(prog, lib, args.stock_thickness)
+        header_notes: list[str] = []
+        if (args.stock_thickness is not None and prog.stock
+                and prog.stock.get("height")
+                and abs(args.stock_thickness - prog.stock["height"])
+                > reg.stock_thickness_tolerance):
+            header_notes.append(t(
+                "cli.stock_note", cli=args.stock_thickness,
+                header=prog.stock['height']))
+
+        polygon = None
+        if args.blank_polygon:
+            polygon = json.loads(
+                Path(args.blank_polygon).read_text(encoding="utf-8"))
+        obstacles = _load_obstacles(args, ap)
+        oal_path = _resolve_oal_path(args, reg)
+        tool_oal = load_oal_supplement(oal_path) \
+            if oal_path is not None else None
+        opts = Options(
+            stock_thickness=ts, stock_source=ts_source,
+            skin_allowance=args.skin, setter_margin=args.margin,
+            blank_north=args.blank_north, blank_east=args.blank_east,
+            blank_west=args.blank_west, blank_polygon=polygon,
+            min_tool_y=args.min_tool_y, obstacles=obstacles,
+            gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+        results = run_checks(prog, reg, lib, opts)
+    finally:
+        if lib is not None:
+            lib.close()
+
+    failed = any(r.status == "FAIL" for r in results)
+    if args.format == "json":
+        payload = {
+            "file": args.file,
+            "machine": reg.name,
+            "machine_identity": reg.identity.as_dict(),
+            "plugins": _plugins_json(reg),
+            "config": str(config_path),
+            "tool_data_source": source.describe() if source else None,
+            "oal_supplement": str(oal_path) if oal_path else None,
+            "stock_thickness": ts,
+            "stock_source": ts_source,
+            "frame_verified": prog.frame_verified,
+            "notes": header_notes,
+            "checks": [
+                {"id": r.check_id, "title": r.title, "status": r.status,
+                 "data": r.data,
+                 "findings": [
+                     {"severity": f.severity, "line": f.line,
+                      "message": f.message} for f in r.findings]}
+                for r in results],
+            "verdict": "FAIL" if failed else "PASS",
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"nccheck: {args.file}")
+        print(t("cli.line_machine", name=reg.name,
+                file=config_path.name))
+        print(_identity_line(reg))
+        for line in _plugin_header_lines(reg):
+            print(line)
+        print(t("cli.line_db",
+                value=source.describe() if source
+                else t("cli.value.not_found")))
+        print(t("cli.line_oal",
+                value=oal_path if oal_path else t("cli.value.none")))
+        print(t("cli.line_stock",
+                value=ts if ts is not None else t("cli.value.unknown"),
+                source=ts_source))
+        print(t("cli.line_frame",
+                value=t("cli.frame_plate") if prog.frame_verified
+                else t("cli.frame_unverified")))
+        for note in header_notes:
+            print(t("cli.note", note=note))
+        for note in prog.notes:
+            print(t("cli.parse_note", note=note))
+        print()
+        for r in results:
+            print(f"[{r.status:4}] {r.check_id}: {r.title}")
+            for f in r.findings:
+                loc = t("cli.finding_loc", line=f.line) if f.line else ""
+                print(f"       {f.severity}: {f.message}{loc}")
+        print()
+        print(t("cli.verdict",
+                verdict='FAIL' if failed else 'PASS'))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

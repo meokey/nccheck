@@ -1,0 +1,431 @@
+# 配置：插件式机器数据 / Configuration: plugin-style machine data
+
+引擎里没有任何机器数值。全部参数在 JSON 里，按**插件**组
+织：一个文件 = 一个机型，或一个文件 = 一台实机。本文档按
+"先说清哪个文件说了算，再说继承，最后给字段"的顺序写。
+
+The engine contains no machine numbers at all. Every
+parameter lives in JSON, organised as **plugins**: one file =
+one machine model, or one file = one physical machine. This
+document is ordered the way you need it: *which file wins*
+first, *what inheritance does* second, *the fields*
+last.
+
+- [两层模型](#两层模型--the-two-layer-model)
+- [选择规则](#选择规则--selection-rules)
+- [继承与绑定规则](#继承与绑定规则--inheritance-and-binding-rules)
+- [三个完整例子](#三个完整例子--three-worked-examples)
+- [实测数据从哪来](#实测数据从哪来--where-measured-numbers-come-from)
+- [刀具库与总长补充文件](#刀具库与总长补充文件--the-tool-library-and-the-oal-supplement)
+- [字段速查](#字段速查--field-reference)
+- [旧版单文件配置](#旧版单文件配置--legacy-single-file-configs)
+
+## 两层模型 / The two-layer model
+
+```text
+机型插件 model plugin          单机插件 unit plugin
+config/models/<id>.json   ──►   config/units/<id>.json
+一个机型的厂商公布值              你这一台的实测覆盖值
+vendor-published values         your unit's measured overrides
+（兜底层 / fallback layer）       （实机层 / measured layer）
+```
+
+- **机型插件**：一个机型一份，带该机型的身份块（品牌/型
+  号/变体）与全套参数——厂商公布值与名义兜底值。出厂两
+  份：`makera-z1pro`（真实机型层）与 `example-z1`（虚构示
+  例，数值全是占位）。
+  A **model plugin** carries one model's identity block
+  (brand / model / variant) and its full parameter set —
+  vendor-published and nominal fallback values. Two ship:
+  `makera-z1pro` (a real model layer) and `example-z1` (a
+  fictional example; every number is a placeholder).
+- **单机插件**：一台实机一份，带它自己的身份块、可选的
+  `extends`、以及**只有与机型层不同**的字段（实测值、
+  `tl0_anchor`、私有阈值）。
+  A **unit plugin** carries one physical machine: its own
+  identity block, an optional `extends`, and **only the
+  fields that differ** from the model layer (measured values,
+  the `tl0_anchor`, private thresholds).
+- **参数与身份绑定**：兜底参数是**所标机型的厂商公布值**、
+  按该机型身份组织；单机参数是**某一台实机的实测值**、按
+  那台机器身份组织。用别的型号的人不得沿用他人的参数。
+  **Parameters are bound to an identity**: fallback parameters
+  are the **named model's vendor-published values**, organised
+  under that model's identity; unit parameters are **one
+  specific unit's measured values**, under that unit's
+  identity. Never reuse another model's — or another unit's —
+  parameters.
+
+单机插件目录可用 `--units-dir <目录>` 或环境变量
+`NCCHECK_UNITS_DIR` 指定；给定后**取代**出厂 `config/units`。
+
+The units directory can be pointed elsewhere with
+`--units-dir <dir>` or the `NCCHECK_UNITS_DIR` environment
+variable; when given, it **replaces** the shipped
+`config/units`.
+
+## 选择规则 / Selection rules
+
+解析顺序（先命中者胜）——Selection order (first hit wins):
+
+1. **显式选择**：`--machine <插件 id | 插件文件路径 | 普通
+   登记册 JSON 路径>`（`--config` 是它的旧别名）。
+   **Explicit selection**: `--machine <plugin id | plugin
+   file path | plain registry JSON path>` (`--config` is its
+   legacy alias).
+2. **按文件自报机型自动匹配**：待检文件声明的机型（NC 表
+   头 / .mks 机器块）与插件身份匹配者——单机插件优先、其
+   次机型插件。比较粒度与身份检查相同：品牌+型号须等；变
+   体只在文件格式能声明变体时才比（Studio 文件分不出 Z1
+   与 Z1 Pro，见 [checks.md](checks.md#machine-identity)）。
+   **Auto-match on the checked file's declared machine**
+   (NC header / .mks machine block): unit plugins first, then
+   model plugins, at the identity check's granularity —
+   brand + model must be equal; a variant compares only when
+   the file's format can state one (Studio files cannot
+   distinguish a Z1 from a Z1 Pro).
+3. **唯一单机插件**：发现到的单机插件恰好只有一个时用它。
+   **The single unit plugin**, when exactly one is discovered.
+4. **出厂兜底**：旧私有登记册文件 → 示例机型插件 → 旧示例
+   文件（全新安装通常止于示例机型插件）。
+   **Shipped fallbacks**: the legacy private registry file →
+   the example model plugin → the legacy example file (a fresh
+   install normally ends at the example model plugin).
+
+**多义即错误**：任一步出现多个候选，立即报错并列出候选，
+绝不静默替你选：
+
+**Ambiguity is an error**: multiple candidates at any step
+abort with the candidates listed — a registry is never picked
+silently:
+
+```text
+nccheck: ambiguous machine selection: the default selection matches multiple plugins: unit-a (…/units/unit-a.json), unit-b (…/units/unit-b.json); pass --machine <plugin-id or path> to choose
+```
+
+报告头永远呈现解析结果：插件链（如 `unit: <id> -> model:
+<id>`）、绑定结论、参数所属身份与来源。JSON 报告带
+`plugins` 对象（各插件文件路径、绑定方式、声明机型、单机
+层覆盖的节清单）。
+
+The report header always shows the outcome: the plugin chain
+(e.g. `unit: <id> -> model: <id>`), the binding result, and
+the identity + source the parameters belong to. JSON reports
+carry a `plugins` object (each plugin file's path, the
+binding, the declared model, and the sections the unit layer
+overrode).
+
+## 继承与绑定规则 / Inheritance and binding rules
+
+1. **机型声明强制**：单机插件的身份块**必须**写 brand +
+   model——缺失即拒绝加载（报错点名单机文件）。机型插件
+   同样必须声明 brand + model 且自备完整参数。
+   **Model declaration is mandatory**: a unit plugin's
+   identity block **must** state brand + model — a missing
+   declaration is refused at load (the error names the unit
+   file). A model plugin must likewise declare brand + model
+   and be complete on its own.
+2. **绑定两路**：写了 `extends: "<机型插件 id>"` 按它绑；
+   没写按单机声明的机型身份在机型目录里自动绑（brand +
+   model 须等；变体仅当双方都声明且不同才排除）。
+   **Two binding routes**: an explicit `extends: "<model
+   plugin id>"` binds by name; without it, binding is by the
+   unit's declared model identity (brand + model equal; a
+   variant excludes only when both sides state one and they
+   differ).
+3. **绑定失败即拒绝**：`extends` 指向不存在的机型插件、
+   或其身份与单机声明的机型矛盾、或声明机型同时匹配多个
+   机型插件（需用 `extends` 消歧）——一律 fail closed，报
+   错点名文件与问题，绝不部分加载。
+   **Broken bindings fail closed**: a dangling `extends`, an
+   extended plugin whose identity contradicts the unit's
+   declared model, or a declared model matching several model
+   plugins (disambiguate with `extends`) — all refuse to load,
+   naming the file and the problem. Nothing loads partially.
+4. **公开基底可选**：声明的机型在公共集里没有对应机型插
+   件，是**正常状态、不是错误**。此时单机插件**独立
+   （standalone）加载**，条件是它自备齐全部必需节
+   （`reachable_box_plate`、`north_wall`、`setter`、
+   `frames`、`limits`）；缺节又无处继承 → 报错并点名文件
+   与缺失的节。报告会明说绑定结论是 standalone、无继承
+   层。
+   **The public base is optional**: a declared model with no
+   model plugin in the public set is a **normal state, not an
+   error**. The unit then loads **standalone**, provided its
+   own content carries every required section
+   (`reachable_box_plate`, `north_wall`, `setter`, `frames`,
+   `limits`); incomplete with nothing to inherit from → an
+   error naming the file and the missing sections. The report
+   states the standalone binding and the absence of an
+   inherited layer.
+5. **覆盖粒度**：加载时按**顶层节**深合并——单机层盖住机
+   型层，同一节内以单机键为准。`extends` 只是解析元数
+   据，永不成为登记册数据。
+   **Override granularity**: loading deep-merges per
+   **top-level section** — the unit layer wins; within a
+   section, the unit's keys win. `extends` is resolution
+   metadata, never registry data.
+6. **优先级总序**：命令行选项（如 `--skin`、`--margin`）
+   > 单机插件 > 机型插件 > 引擎内默认值（仅限
+   `defaults` 里的策略缺省，如留皮 0.3）。
+   **Overall precedence**: command-line options (e.g.
+   `--skin`, `--margin`) > unit plugin > model plugin >
+   engine defaults (policy defaults only, e.g. the 0.3 skin).
+
+## 三个完整例子 / Three worked examples
+
+### 例一：直接用出厂的 Z1 Pro 机型插件 / (i) Use the shipped Z1 Pro model plugin as-is
+
+什么都不用写。把 Studio 导出的文件拿来查，解析会按文件自
+报机型自动匹配到 `makera-z1pro`（或显式
+`--machine makera-z1pro`）。这时你用的是**厂商公布层**：限
+值与家族几何是公布值，逐机实测的节是名义兜底——报告头写
+明参数来源是 vendor-published。适合先跑通流程、查别人的文
+件；给自己的机器下结论前，应建单机插件（例二）。
+
+Nothing to write. Check a Studio export and resolution
+auto-matches the file's declared machine to `makera-z1pro`
+(or pin it with `--machine makera-z1pro`). You are then on
+the **vendor-published layer**: limits and family geometry
+are published values, per-unit sections are nominal
+fallbacks, and the report header says the source is
+vendor-published. Good for learning the flow and for checking
+other people's files; before trusting verdicts for your own
+machine, add a unit plugin (example ii).
+
+### 例二：给你的机器建单机插件（三个实测覆盖） / (ii) Add your unit plugin with three measured overrides
+
+在 units 目录新建 `my-z1pro.json`（文件名即插件 id）。只
+写身份、`extends` 与你实测过的三节——其余全部继承机型
+层。下面的数值是**示意值**，请换成你自己机器的实测：
+
+Create `my-z1pro.json` in the units directory (the file name
+is the plugin id). Write only the identity, `extends`, and
+the three sections you measured — everything else is
+inherited. The numbers below are **illustrative**; replace
+them with your own unit's measurements:
+
+```json
+{
+  "machine_name": "My Z1 Pro (measured unit)",
+  "machine": {
+    "brand": "Makera",
+    "model": "Z1",
+    "variant": "Pro",
+    "unit": "workshop machine",
+    "parameter_source": "measured"
+  },
+  "extends": "makera-z1pro",
+  "frames": {
+    "g54_offset_plate_minus_machine": [201.40, 208.90],
+    "plate_top_machine_z": -80.20
+  },
+  "reachable_box_plate": { "x": [-1.20, 204.80], "y": [2.90, 208.10] },
+  "setter": {
+    "centre": [191.20, 190.85],
+    "zone_half_size": 10.0,
+    "column_radius": 5.0,
+    "top_height": 16.40
+  },
+  "tl0_anchor": null
+}
+```
+
+解析后报告头会出现 `unit: my-z1pro -> model: makera-z1pro`
+与绑定结论；`limits`、`gantry_profile` 等未写节全部来自机
+型层，JSON 的 `plugins.unit_overrides` 会列出你覆盖的节清
+单——出处一目了然。
+
+After resolution the header shows `unit: my-z1pro -> model:
+makera-z1pro` with the binding outcome; unwritten sections
+(`limits`, `gantry_profile`, …) all come from the model
+layer, and the JSON `plugins.unit_overrides` lists exactly
+the sections you overrode — provenance at a glance.
+
+### 例三：加一个没人公布过的新机型 / (iii) Add a machine model nobody has published
+
+机型声明照写，公共集里没有它——不用先建机型插件：单机插
+件自备齐全部必需节即可独立加载，报告会注明 standalone、
+无继承层：
+
+Declare the model as usual; the public set need not contain
+it. A unit plugin carrying every required section loads
+standalone — no model plugin needs to exist first — and the
+report says so:
+
+```json
+{
+  "machine_name": "Acme X9 (measured unit)",
+  "machine": { "brand": "Acme", "model": "X9",
+               "parameter_source": "measured" },
+  "reachable_box_plate": { "x": [0.0, 180.0], "y": [0.0, 180.0] },
+  "north_wall": { "D": 180.0, "wire_band": { "D": 175.0, "x_min": 140.0 } },
+  "setter": { "centre": [170.0, 170.0], "zone_half_size": 10.0,
+              "column_radius": 5.0, "top_height": 15.0 },
+  "frames": { "g54_offset_plate_minus_machine": [180.0, 180.0],
+              "plate_top_machine_z": -75.0 },
+  "limits": { "spindle_rpm_max": 10000, "feed_max": 1500 }
+}
+```
+
+等这个机型有了公布值，再把公共部分抽成
+`config/models/acme-x9.json`，单机插件加上
+`"extends": "acme-x9"` 并删掉已由机型层提供的节即可——绑
+定结论会从 standalone 变为 inherited。
+
+When published values for the model appear later, factor the
+shared part out into `config/models/acme-x9.json`, add
+`"extends": "acme-x9"` to the unit plugin, and delete the
+sections the model layer now supplies — the binding outcome
+flips from standalone to inherited.
+
+## 实测数据从哪来 / Where measured numbers come from
+
+单机层的每个数都应该来自**你对这台机器的一次实际测量**，
+而不是抄公布值或抄别人的单机文件——个体公差正是分层的理
+由。逐节口径：
+
+Every number in a unit plugin should come from **an actual
+measurement of your unit** — not copied from published values
+or from someone else's unit file; per-unit tolerance is the
+whole point of the layering. Section by section:
+
+| 节 / Section | 量什么 / What to measure | 怎么量（口径） / How (in outline) |
+|---|---|---|
+| `frames` | G54 绑定与底板顶面 Z / the G54 binding and the plate-top Z | 在机器上归零后读 `$#` 报的 G54（板架 = 机器 + 偏移）；底板顶面 Z 为测高基准面在机器坐标的值 / read the G54 the machine reports after homing (plate = machine + offset); the plate-top Z is the probed datum plane in machine coordinates |
+| `reachable_box_plate` | 刀心在板架里实际能到的 X/Y 极值 / the tool centre's actual reachable extremes in the plate frame | 逐轴慢送到软限位/实测止点，把机器坐标极值按 G54 折算到板架 / jog each axis to its soft limit or measured stop and convert the machine-frame extremes through the G54 |
+| `setter` | 对刀仪柱心（板架）、柱半径、顶面高 / the setter column centre (plate frame), radius, top height | 探针/寻边器测柱心，卡尺测柱径，顶面高以底板顶面为基准测 / probe the column centre, caliper the column diameter, measure the top height from the plate top |
+| `north_wall` | 北墙限 D 与电线带 / the north-wall limit D and the wire band | 坯料北缘悬出与行程的几何实测：北端在不撞机壳内壁/电线的前提下能送到的位置 / a geometric measurement of blank overhang vs travel: how far north the bed can go before the housing's inner wall / wiring is reached |
+| `gantry_profile` | 龙门开口净宽随高度的剖面 / the gantry opening's clear width by height | 在若干高度上实测开口东西净宽与中心轴，逐点登记 `(z, width)` / measure the clear width and centre axis at several heights and register `(z, width)` points |
+| `spindle_box` / `gantry_station` | 主轴总成足迹/高度与工位几何 / the spindle assembly's footprint/height and the station geometry | 卡尺测总成外形；工位几何（轴线相对横梁南面的距离）按装配关系实测 / caliper the assembly; measure the station geometry (axis to the beam's south face) from the assembly |
+| `stickout.collar_tail_mm` | 套环尾长（公式层常数） / the collar tail (formula-tier constant) | 官方默认约 12 mm 是兜底；做一次单刀校准（装夹实测量一支刀的伸出长，与其总长对照）把差值折进本机值 / the vendor default ≈ 12 mm is the fallback; fold in a one-tool calibration (measure one mounted tool's stickout against its overall length) |
+| `tl0_anchor` | TL0 锚点 / the TL0 anchor | 见 [runlog-audit.md](runlog-audit.md)：一支刀的实测伸出长 + 它当时的 TL0 / see the runlog-audit doc: one tool's measured stickout together with its TL0 |
+
+**别人的实测值不是你的。** 两个同型号机器的 G54、可达盒极
+值、对刀仪位置可以差出零点几毫米——恰是检查要分辨的量级。
+单机文件可以借结构，不能借数字。
+
+**Another unit's measured values are not yours.** Two units
+of the same model can differ by tenths of a millimetre in
+G54, box extremes and setter position — exactly the magnitude
+the checks are asked to resolve. Borrow a unit file's
+structure, never its numbers.
+
+## 刀具库与总长补充文件 / The tool library and the OAL supplement
+
+**刀具库（只读自动发现）**：刀具与材料数据来自 Studio 自
+己的库数据库，检查器只读打开（带 WAL 时先复制到临时目录
+打开副本，原文件零改动）。发现顺序：`--db` 指定路径 →
+Studio 标准位置（`%APPDATA%\Roaming\MakeraStudio\
+makera_library.db`）→ 仓库内的日期快照（以最新为准）。报
+告永远注明所用来源。找不到库时涉刀检查降级 WARN「未核
+实」，不会静默放行。
+
+**The tool library (read-only, auto-discovered)**: tool and
+material data come from Studio's own library database,
+opened strictly read-only (with WAL sidecars present, a
+temporary copy is opened instead; the original is never
+modified). Discovery: an explicit `--db` path → Studio's
+standard location (`%APPDATA%\Roaming\MakeraStudio\
+makera_library.db`) → a dated snapshot kept in the repository
+(newest wins). Reports always cite the source used. With no
+database, tool-dependent checks degrade to WARN 'unverified'
+— never a silent pass.
+
+**列语义陷阱（务必知道）**：Studio 库的自定义刀表里，
+`cutterDiameter` 存的是**柄径**（¼″ 柄恒 6.35），**切削径
+是 `cutterTipDiameter`**；官方刀表才用 `cutterDiameter` 作
+切削径。检查器按此规则取径；你若自己写脚本读库，混淆这
+两列会让所有刀径核对全盘误报。
+
+**The column-semantics trap (know this)**: in the Studio
+library's custom-tool table, `cutterDiameter` holds the
+**shank diameter** (a ¼″ shank is always 6.35), and the
+**cutting diameter is `cutterTipDiameter`**; only the
+official tool table uses `cutterDiameter` as the cutting
+diameter. The checker reads accordingly; if you script
+against the library yourself, confusing the two columns
+makes every diameter verdict wrong.
+
+**总长补充文件（可选）**：库里不记刀具总长，公式估算层
+（见 [checks.md](checks.md#伸出长出处层级--stickout-source-tiers)）
+的总长来自一个用户自备的小 JSON：`--tool-oal-json` 指定，
+或登记册/插件链同目录下的 `tool-oal.private.json`（自动发
+现）。文件里的条目是用户的**声明**——该刀装了按安装器默
+认设置的套环、公式适用；不在文件里的刀不进公式层：
+
+**The OAL supplement (optional)**: the library records no
+overall lengths, so the formula tier's lengths come from a
+small user-supplied JSON: `--tool-oal-json`, or
+`tool-oal.private.json` beside the registry / in the plugin
+chain's directories (auto-discovered). An entry is the
+user's **declaration** that the tool carries a collar fitted
+at the installer's default, so the formula applies; unlisted
+tools never get the formula tier:
+
+```json
+{ "tools": { "7": { "oal_mm": 45.0, "source": "vendor tool library" },
+             "8": 63.5 } }
+```
+
+## 字段速查 / Field reference
+
+登记册顶层节（机型插件须自备齐全；单机插件按需覆盖）：
+Top-level registry sections (a model plugin carries them
+all; a unit plugin overrides as needed):
+
+| 节 / Section | 内容 / Contents |
+|---|---|
+| `machine` | 身份块：`brand` / `model` / `variant` / `unit` / `parameter_source` / the identity block |
+| `machine_name` | 自由文本显示名（仅显示用，身份永不从此反推） / free-text display name (display only; identity is never derived from it) |
+| `reachable_box_plate` | `x` / `y`：刀心可达盒（板架） / the tool-centre reachable box, plate frame |
+| `frames` | `g54_offset_plate_minus_machine`、`plate_top_machine_z` / the G54 offset and plate-top Z |
+| `setter` | `centre`、`zone_half_size`（避让区由此派生）、`column_radius`、`top_height` / centre, zone half-size (the zone is derived from these), column radius, top height |
+| `north_wall` | `D`、`wire_band{x_min, D}` / the wall limit and the stricter wire band |
+| `limits` | `spindle_rpm_max`、`feed_max` / the adapted caps |
+| `defaults` | 策略缺省：`skin_allowance`(0.3)、`setter_margin`(0)、`diameter_tolerance`(0.02)、`north_warn_band`(5)、`stock_thickness_tolerance`(0.05)、`gantry_margin`(0) / policy defaults |
+| `gantry_profile` | `points_z_width`、`axis_centre_x`、`east_warn_line_x`（策略输入） / profile points, centre axis, the east warning line (a policy input) |
+| `gantry_station` | `axis_south_of_beam_face`、`beam_band_depth` / station geometry for the spindle-box determination |
+| `spindle_box` | `x`、`y`、`height`：主轴总成足迹与高度 / the spindle assembly footprint and height |
+| `stickout` | `collar_tail_mm`、`estimate_tolerance_mm`：公式层常数与容差带 / the formula tier's tail constant and tolerance band |
+| `runlog_audit` | `tl0_drift_warn_mm`(0.05)、`box_margin_mm`(0)：审计阈值 / audit thresholds |
+| `tl0_anchor` | `{tool_number, tl0, stickout_mm}` 或 `null` / the TL0 anchor, or `null` |
+
+**禁区是派生的**：`setter` 节只存原始量，避让区 =
+`centre ± zone_half_size`，加载时算出。旧文件若还带
+`zone_rect`，加载时与派生值核对：不一致直接报错拒绝加载
+（fail closed），一致以派生值为准；只有 `centre` /
+`zone_half_size` 缺失时才以 `zone_rect` 兜底。
+
+**Zones are derived**: the `setter` section stores raw values
+only; the avoidance zone is `centre ± zone_half_size`,
+computed at load. A legacy `zone_rect` is validated against
+the derived zone at load — a mismatch is a load error (fail
+closed), a match is accepted with the derived value winning —
+and serves as a fallback only when `centre` or
+`zone_half_size` is missing.
+
+## 旧版单文件配置 / Legacy single-file configs
+
+插件之前的单文件登记册（`machine.example.json` 式）按路径
+显式引用时**照旧加载**，行为不变、没有插件链：
+
+Pre-plugin single-file registries (the `machine.example.json`
+form) still load **exactly as before** when referenced by
+path, with no plugin chain:
+
+```bash
+nccheck job.nc --machine path/to/my-registry.json
+```
+
+迁移到插件：把文件按节拆成"机型共有"与"本机实测"两
+份——共有部分进 `config/models/<机型>.json`（补身份块），
+实测部分进 units 文件（写身份 + `extends` + 实测节），解
+析结果应与旧文件逐字段一致后再切换默认解析。
+
+To migrate: split the file by section into "shared by the
+model" and "measured on this unit" — the shared part becomes
+`config/models/<model>.json` (add the identity block), the
+measured part a units file (identity + `extends` + measured
+sections). Switch the default resolution over only once the
+resolved result matches the old file field for field.
