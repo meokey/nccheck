@@ -40,7 +40,7 @@ _EN = {
     "title.setter_zone": "Tool-setter forbidden zone (3D blade sweep)",
     "title.z_floor": "Z floor (no plunge-through)",
     "title.tool_data": "Tool data vs library database",
-    "title.modal": "Units and spindle/feed caps",
+    "title.modal": "Units, feed scan and spindle/feed caps",
     "title.north": "Blank north edge vs north wall",
     "title.gantry_fit": "Declared obstacles vs gantry profile (3D)",
     "title.zone_overlap": "Declared obstacles vs machine forbidden zones",
@@ -78,6 +78,7 @@ _EN = {
         "{entry}; collar tail {tail} mm from the machine registry '{name}'",
     "supp.oal": "overall length {oal} mm{src}",
     "supp.oal_src": " ({source})",
+    "supp.kind_only": "kind={kind} declaration, no overall length{src}",
     # ---- tool data ----------------------------------------------------
     "tools.none": "no tool declared or used in this file",
     "tools.no_db":
@@ -137,7 +138,104 @@ _EN = {
         "laser mode (M321): spindle rpm / feed caps for the router head "
         "do not apply",
     "modal.spindle": "spindle speed {rpm} rpm exceeds the {cap} rpm cap",
+    "modal.spindle_published":
+        "spindle speed {rpm} rpm exceeds the vendor-published maximum "
+        "{cap} rpm",
+    "modal.spindle_cap":
+        "spindle speed {rpm} rpm exceeds this machine's configured cap "
+        "{cap} rpm (within the vendor-published maximum)",
     "modal.feed": "feed {feed} mm/min exceeds the {cap} mm/min cap",
+    "modal.feed_published":
+        "feed {feed} mm/min exceeds the vendor-published maximum "
+        "{cap} mm/min (the vendor does not state whether that limit "
+        "is per-axis or vector)",
+    "modal.feed_cap":
+        "feed {feed} mm/min exceeds this machine's configured cap "
+        "{cap} mm/min (within the vendor-published maximum)",
+    "modal.feed_clamp":
+        "feed {feed} mm/min exceeds the firmware axis limit "
+        "{clamp} mm/min: the firmware silently clamps it, so the "
+        "machine will not execute the feed this file asks for",
+    "modal.axis_feed":
+        "{axis}-axis feed component {comp} mm/min exceeds the "
+        "declared per-axis limit {cap} mm/min",
+    "modal.axis_skip":
+        "per-axis feed limits are not declared in the config; "
+        "per-axis feed components were not checked",
+    "modal.plunge_contamination":
+        "tool {tool}: {count} plunge move(s) into material at up to "
+        "F{feed}, far above this tool's own plunge preset F{preset} "
+        "in this file; possible modal-F contamination (a generic "
+        "fast F stuffed into Z moves)",
+    "modal.plunge_no_reference":
+        "tool {tool}: plunge feed is uniformly F{feed}; the file "
+        "carries no second plunge feed to judge modal-F "
+        "contamination against",
+    "modal.probe_feed":
+        "{count} probe move(s) at up to F{feed}, above the probe "
+        "feed ceiling F{cap}; a probe arriving this fast can "
+        "overshoot or break the stylus",
+    "modal.feedscan_skip_project":
+        "project-file input: segments carry operation parameters, "
+        "not programmed F words; plunge/probe feed scan skipped",
+    "modal.spindle_skip_project":
+        "project-file input: no programmed M-code stream, so "
+        "spindle/laser state (rotation, laser output, tool "
+        "declaration by T/M6) was not checked",
+    "modal.kind_unknown":
+        "tool {num}: supplement declares unrecognised kind "
+        "'{kind}'; treated as unknown kind, not as a cutter",
+    "modal.nonrotating_spin":
+        "tool {num} is declared kind={kind} (non-rotating "
+        "attachment) but spindle rotation is commanded/active "
+        "outside laser mode ({count} occurrence(s)); a rotating "
+        "attachment can be destroyed or thrown",
+    "modal.laser_kind_no_mode":
+        "tool {num} is declared kind=laser but rotation is "
+        "commanded/active without laser mode (M321) declared "
+        "({count} occurrence(s)); if this is laser work, the "
+        "mode declaration is missing",
+    "modal.laser_power_range":
+        "laser mode: {count} S value(s) up to S{rpm} exceed the "
+        "0-1 power-fraction range; in laser mode S is a fraction "
+        "of full power, not an rpm",
+    "modal.laser_rapid_on":
+        "laser output on during {count} rapid (G0) travel "
+        "move(s); the beam will score a line across the work",
+    "modal.laser_tool_change":
+        "{count} tool change(s) inside laser mode; the firmware "
+        "alarms on tool change in laser mode",
+    "modal.laser_left_on":
+        "program ends with the laser output still on (no M5)",
+    "modal.laser_mode_unclosed":
+        "laser mode (M321) is never closed by M322 before the "
+        "end of the file",
+    "modal.probe_spinning":
+        "{count} probe move(s) with the spindle turning; a probe "
+        "cycle must run with the spindle stopped",
+    "modal.cut_spindle_off":
+        "{count} segment(s) cut new material with the spindle "
+        "off; a stopped cutter dragged through material can snap",
+    "modal.tool_change_spinning":
+        "{count} tool change(s) commanded while the spindle is "
+        "turning (no M5 first)",
+    "modal.spindle_left_on":
+        "program ends with the spindle still turning (no M5)",
+    "modal.no_tool_decl":
+        "no tool declaration (no T/M6) anywhere in the file, yet "
+        "it rotates or cuts; a pre-installed tool is legitimate, "
+        "but which tool is loaded is unverifiable from the file "
+        "-- a redundant tool-change command would double-check "
+        "it",
+    "modal.no_tool_decl_laser":
+        "no tool declaration (no T/M6); laser mode (M321) "
+        "declares the attachment class, so this is noted only",
+    "modal.no_tool_decl_info":
+        "no tool declaration (no T/M6); the file never rotates "
+        "or cuts, so this is noted only",
+    "modal.no_tool_decl_project":
+        "project operation declares no tool identity; which tool "
+        "the checks should assume is unverifiable",
     # ---- north overhang ----------------------------------------------
     "north.no_blank":
         "no blank placement given (--blank-north or --blank-polygon); "
@@ -513,7 +611,7 @@ _ZH = {
     "title.setter_zone": "对刀仪禁区（3D 刀刃扫掠）",
     "title.z_floor": "Z 地板（不捅穿）",
     "title.tool_data": "刀具数据与刀库核对",
-    "title.modal": "单位与主轴/进给上限",
+    "title.modal": "单位、F 值扫描与主轴/进给上限",
     "title.north": "坯料北缘与北墙",
     "title.gantry_fit": "声明障碍物与龙门剖面（3D）",
     "title.zone_overlap": "声明障碍物与机器禁区",
@@ -546,6 +644,7 @@ _ZH = {
     "formula.detail": "{entry}；套环尾长 {tail} mm，来自机器登记册 '{name}'",
     "supp.oal": "总长 {oal} mm{src}",
     "supp.oal_src": "（{source}）",
+    "supp.kind_only": "kind={kind} 声明，无总长{src}",
     # ---- tool data ----------------------------------------------------
     "tools.none": "本文件未声明或使用任何刀具",
     "tools.no_db": "T{num}：无可用刀具数据库；刀具数据未核实（使用文件头数值）",
@@ -583,7 +682,88 @@ _ZH = {
     "modal.no_mm": "未找到 mm 声明（无 G21、无文件头单位）；按 mm 处理",
     "modal.laser": "激光模式（M321）：铣头的主轴转速/进给上限不适用",
     "modal.spindle": "主轴转速 {rpm} rpm 超过上限 {cap} rpm",
+    "modal.spindle_published":
+        "主轴转速 {rpm} rpm 超过厂商公布上限 {cap} rpm",
+    "modal.spindle_cap":
+        "主轴转速 {rpm} rpm 超过本机配置上限 {cap} rpm"
+        "（未超厂商公布上限）",
     "modal.feed": "进给 {feed} mm/min 超过上限 {cap} mm/min",
+    "modal.feed_published":
+        "进给 {feed} mm/min 超过厂商公布上限 {cap} mm/min"
+        "（厂商未声明该上限是逐轴还是向量）",
+    "modal.feed_cap":
+        "进给 {feed} mm/min 超过本机配置上限 {cap} mm/min"
+        "（未超厂商公布上限）",
+    "modal.feed_clamp":
+        "进给 {feed} mm/min 超过固件轴速限 {clamp} mm/min："
+        "固件会静默钳制，机器实际执行的进给与文件要求不一致",
+    "modal.axis_feed":
+        "{axis} 轴进给分量 {comp} mm/min 超过声明的逐轴上限 "
+        "{cap} mm/min",
+    "modal.axis_skip":
+        "配置未声明逐轴进给上限；逐轴进给分量未查",
+    "modal.plunge_contamination":
+        "刀 {tool}：{count} 段下刀进料速度高达 F{feed}，远高于"
+        "本文件内该刀自身的下刀预设 F{preset}；疑似模态 F 污染"
+        "（通用快速 F 被塞进 Z 向移动）",
+    "modal.plunge_no_reference":
+        "刀 {tool}：下刀进给全程一致为 F{feed}；文件内无第二种"
+        "下刀进给可作模态 F 污染的对照基准",
+    "modal.probe_feed":
+        "{count} 段探针移动速度高达 F{feed}，超过探针进给上限 "
+        "F{cap}；探针以此速度到达可能过冲或撞断测针",
+    "modal.feedscan_skip_project":
+        "工程文件输入：段流携带工序参数而非编程 F 字；"
+        "下刀/探针 F 扫描跳过",
+    "modal.spindle_skip_project":
+        "工程文件输入：无编程 M 码流，主轴/激光状态（转动、"
+        "激光输出、T/M6 刀具声明）未查",
+    "modal.kind_unknown":
+        "刀 {num}：补充文件声明了无法识别的 kind「{kind}」；"
+        "按未知类别处理，不按刀具读",
+    "modal.nonrotating_spin":
+        "刀 {num} 声明为 kind={kind}（非旋转附件），却在激光"
+        "模式外被命令/处于主轴转动状态（{count} 处）；附件转"
+        "起来可能损坏或飞出",
+    "modal.laser_kind_no_mode":
+        "刀 {num} 声明为 kind=laser，却在未声明激光模式"
+        "（M321）的情况下被命令/处于转动状态（{count} 处）；"
+        "若这是激光作业，缺了模式声明",
+    "modal.laser_power_range":
+        "激光模式：{count} 个 S 值高达 S{rpm}，超出 0–1 功率"
+        "分数范围；激光模式下 S 是满功率的分数，不是转速",
+    "modal.laser_rapid_on":
+        "激光输出开着时有 {count} 段快速（G0）移动；光束会在"
+        "工件上划出一道线",
+    "modal.laser_tool_change":
+        "激光模式内有 {count} 次换刀；固件在激光模式下换刀"
+        "会报警",
+    "modal.laser_left_on":
+        "程序结束时激光输出仍开着（无 M5）",
+    "modal.laser_mode_unclosed":
+        "激光模式（M321）在文件结束前从未被 M322 关闭",
+    "modal.probe_spinning":
+        "{count} 段探针移动时主轴在转；探针循环必须在主轴"
+        "停转时运行",
+    "modal.cut_spindle_off":
+        "{count} 段在主轴停转时切入新料；停转的刀具被拖过"
+        "材料可能断刀",
+    "modal.tool_change_spinning":
+        "{count} 次换刀在主轴转动时被命令（未先 M5）",
+    "modal.spindle_left_on":
+        "程序结束时主轴仍在转（无 M5）",
+    "modal.no_tool_decl":
+        "全文件无刀具声明（无 T/M6），却有转动或切削；预装"
+        "刀具是合法工作流，但装的是哪把刀从文件里不可验——"
+        "加一条冗余换刀指令可作双重核对",
+    "modal.no_tool_decl_laser":
+        "无刀具声明（无 T/M6）；激光模式（M321）已声明附件"
+        "类别，仅作记录",
+    "modal.no_tool_decl_info":
+        "无刀具声明（无 T/M6）；文件从不转动也不切削，仅作"
+        "记录",
+    "modal.no_tool_decl_project":
+        "工程工序未声明刀具身份；检查应假设哪把刀不可验",
     # ---- north overhang ----------------------------------------------
     "north.no_blank": "未给出坯料摆放（--blank-north 或 --blank-polygon）；北悬出检查跳过",
     "north.no_motion": "文件中无运动；工件在台面上的位置未知",

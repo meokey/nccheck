@@ -127,7 +127,7 @@ below).
 径都对得上而只有名字不同 → 命名差异；刀径也对不上 →
 真问题。但别把整份报告一起放行：同一份外来文件里可能同
 时有真的超限（例如对方按他的机器设的转速超过你的登记上
-限，`modal` FAIL）——逐项判，别整份判。详见指南「检查别
+限，`modal` WARN）——逐项判，别整份判。详见指南「检查别
 人的文件」。
 
 Usually it is the same tool under a different name: the
@@ -138,7 +138,7 @@ differs → naming; the diameter disagrees too → a real
 problem. But do not wave the whole report through: the same
 foreign file can carry a genuine exceedance (e.g. a spindle
 speed set for the author's machine, above your registered
-cap — a `modal` FAIL). Judge per check, not per file. See
+cap — a `modal` WARN). Judge per check, not per file. See
 the guide's "checking someone else's file".
 
 ## 为什么我的 .mks 结论比导出的 .nc 弱？/ Why is my .mks verdict weaker than the exported .nc's?
@@ -573,8 +573,8 @@ nccheck 的解析器与 modal 检查会把两类问题摆到台面上：解
 nccheck's parser and modal check put two classes of
 problem on the table: commands it cannot parse and
 malformed lines are named in the report; spindle speeds
-and feeds beyond your registered caps, and missing
-required modal declarations, FAIL. A file carrying
+and feeds beyond your registered caps WARN, and an inch-unit
+declaration (G20) FAILs. A file carrying
 instructions outside this machine's dialect usually dies
 at exactly this parse/modal layer. To be precise about
 scope: nccheck is not a complete dialect emulator — it

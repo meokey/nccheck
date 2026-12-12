@@ -193,6 +193,37 @@ class Registry:
     diameter_tolerance: float
     north_warn_band: float
     stock_thickness_tolerance: float
+    # Speed-limit data tiers (optional "limits" keys). The published
+    # figures are the vendor's stated caps (model layer); the plain
+    # *_max values are the effective caps for this registry, which a
+    # unit layer may set lower (a user-declared cap). Exceeding a
+    # published cap and exceeding a unit cap are different findings,
+    # so both are carried. feed_firmware_clamp is the axis velocity
+    # at which the firmware silently clamps programmed feed (a
+    # firmware-extracted, private-layer value): above it, execution
+    # provably diverges from the file. axis_feed_max carries
+    # per-axis feed limits only when a plugin actually declares
+    # them; absent means the per-axis check does not run.
+    spindle_rpm_published: float | None = None
+    feed_max_published: float | None = None
+    feed_firmware_clamp: float | None = None
+    axis_feed_max: dict[str, float] | None = None
+    # Feed-scan policy thresholds ("defaults" keys): checker policy,
+    # not machine data. plunge_feed_ratio is how far above a tool's
+    # own in-file plunge preset a material plunge's feed must be
+    # before it reads as modal-F contamination; plunge_feed_warn is
+    # an optional absolute plunge-feed ceiling (unset by default);
+    # probe_feed_warn is the probe-feed ceiling.
+    plunge_feed_ratio: float = 2.0
+    plunge_feed_warn: float | None = None
+    probe_feed_warn: float = 300.0
+    # Severity of the no-tool-declaration finding ("defaults" key
+    # no_tool_declaration_severity: "warn" default, or "info" to
+    # downgrade). A file with no T/M6 anywhere may legitimately
+    # rely on a pre-installed tool, but its identity is then
+    # unverifiable; users whose workflow always pre-installs may
+    # downgrade the reminder to INFO.
+    no_tool_declaration_severity: str = "WARN"
     # 3D data (all optional in the JSON; checks degrade when absent)
     setter_centre: tuple[float, float] | None = None
     setter_column_radius: float | None = None
@@ -290,8 +321,30 @@ class Registry:
             g54_offset=tuple(
                 float(v) for v in fr["g54_offset_plate_minus_machine"]),
             plate_top_machine_z=float(fr["plate_top_machine_z"]),
-            spindle_rpm_max=float(lim["spindle_rpm_max"]),
-            feed_max=float(lim["feed_max"]),
+            spindle_rpm_max=float(
+                lim["spindle_rpm_max"] if "spindle_rpm_max" in lim
+                else lim["spindle_rpm_max_published"]),
+            feed_max=float(
+                lim["feed_max"] if "feed_max" in lim
+                else lim["feed_max_published"]),
+            spindle_rpm_published=float(
+                lim["spindle_rpm_max_published"])
+            if "spindle_rpm_max_published" in lim else None,
+            feed_max_published=float(lim["feed_max_published"])
+            if "feed_max_published" in lim else None,
+            feed_firmware_clamp=float(lim["feed_firmware_clamp"])
+            if "feed_firmware_clamp" in lim else None,
+            axis_feed_max={str(k).lower(): float(v)
+                           for k, v in lim["axis_feed_max"].items()}
+            if isinstance(lim.get("axis_feed_max"), dict) else None,
+            plunge_feed_ratio=float(d.get("plunge_feed_ratio", 2.0)),
+            plunge_feed_warn=float(d["plunge_feed_warn"])
+            if "plunge_feed_warn" in d else None,
+            probe_feed_warn=float(d.get("probe_feed_warn", 300.0)),
+            no_tool_declaration_severity=(
+                "INFO" if str(d.get(
+                    "no_tool_declaration_severity", "warn")
+                ).strip().lower() == "info" else "WARN"),
             skin_allowance=float(d.get("skin_allowance", 0.3)),
             setter_margin=float(d.get("setter_margin", 0.0)),
             diameter_tolerance=float(d.get("diameter_tolerance", 0.02)),

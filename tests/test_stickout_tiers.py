@@ -193,7 +193,13 @@ def test_private_supplement_covers_expected_tools():
         return  # public copy: the private supplement is absent
     out = load_oal_supplement(path)
     # Tools 1-6 have no published overall length anywhere and must
-    # stay on tier 3; tools 7-20 are covered.
-    assert sorted(out) == list(range(7, 21))
-    assert out[7].oal_mm == 45.0
-    assert out[20].oal_mm == 76.2
+    # stay on tier 3; tools 7-20 carry OAL entries. Kind-only
+    # entries (declared attachments without an overall length) may
+    # also be present; they must not carry an OAL.
+    assert sorted(n for n, e in out.items()
+                  if e.oal_mm is not None) == list(range(7, 21))
+    assert all(e.kind for e in out.values() if e.oal_mm is None)
+    # Values are read from the private file, never spelled out
+    # here, so this test projects to the public copy unchanged.
+    assert out[7].oal_mm and out[7].oal_mm > 0
+    assert out[20].oal_mm and out[20].oal_mm > 0

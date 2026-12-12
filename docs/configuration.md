@@ -373,8 +373,22 @@ tools never get the formula tier:
 
 ```json
 { "tools": { "7": { "oal_mm": 45.0, "source": "vendor tool library" },
-             "8": 63.5 } }
+             "8": 63.5,
+             "9": { "kind": "probe", "source": "my touch probe" } } }
 ```
+
+条目还可声明刀具类别 `kind`（`cutter` 缺省 / `laser` /
+`probe` / `pen` / `drag_knife`），可只声明类别不带总长；
+modal 检查据此判转动是否适当（非旋转附件转动 = FAIL）。
+无法识别的 kind 会明示并按未知处理，绝不冒充刀具。没有条
+目的刀类别未知——检查会如实降级，不猜。
+An entry may also declare the tool `kind` (`cutter` by
+default / `laser` / `probe` / `pen` / `drag_knife`), with or
+without an overall length; the modal check judges rotation
+appropriateness from it (a rotating non-rotating attachment
+FAILs). An unrecognised kind is reported and treated as
+unknown, never as a cutter. A tool with no entry has unknown
+kind — checks degrade honestly instead of guessing.
 
 ## 字段速查 / Field reference
 
@@ -390,8 +404,8 @@ all; a unit plugin overrides as needed):
 | `frames` | `g54_offset_plate_minus_machine`、`plate_top_machine_z` / the G54 offset and plate-top Z |
 | `setter` | `centre`、`zone_half_size`（避让区由此派生）、`column_radius`、`top_height` / centre, zone half-size (the zone is derived from these), column radius, top height |
 | `north_wall` | `D`、`wire_band{x_min, D}` / the wall limit and the stricter wire band |
-| `limits` | `spindle_rpm_max`、`feed_max` / the adapted caps |
-| `defaults` | 策略缺省：`skin_allowance`(0.3)、`setter_margin`(0)、`diameter_tolerance`(0.02)、`north_warn_band`(5)、`stock_thickness_tolerance`(0.05)、`gantry_margin`(0) / policy defaults |
+| `limits` | `spindle_rpm_max`、`feed_max`（适配上限）、`*_published`（厂商公布值）、`feed_firmware_clamp`（固件钳制限，私有层）、`axis_feed_max`（逐轴上限，声明才查） / adapted caps, vendor-published caps, firmware clamp (private layer), per-axis caps (checked only when declared) |
+| `defaults` | 策略缺省：`skin_allowance`(0.3)、`setter_margin`(0)、`diameter_tolerance`(0.02)、`north_warn_band`(5)、`stock_thickness_tolerance`(0.05)、`gantry_margin`(0)、`plunge_feed_ratio`、`probe_feed_warn`、`no_tool_declaration_severity` / policy defaults |
 | `gantry_profile` | `points_z_width`、`axis_centre_x`、`east_warn_line_x`（策略输入） / profile points, centre axis, the east warning line (a policy input) |
 | `gantry_station` | `axis_south_of_beam_face`、`beam_band_depth` / station geometry for the spindle-box determination |
 | `spindle_box` | `x`、`y`、`height`：主轴总成足迹与高度 / the spindle assembly footprint and height |

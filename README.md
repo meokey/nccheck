@@ -68,7 +68,7 @@ finding set (see the runlog-audit doc).
 | [setter-zone](docs/checks.md#setter-zone) | 刀刃三维扫掠不得碰对刀仪柱体与避让区 / The blade's 3D sweep vs the tool-setter column and avoidance zone |
 | [z-floor](docs/checks.md#z-floor) | 最深切削不得捅穿坯料（留皮） / The deepest cut must not plunge through the stock |
 | [tool-data](docs/checks.md#tool-data) | 表头刀号/刀名/刀径与刀具库交叉核对 / Header tool data cross-checked against the tool library |
-| [modal](docs/checks.md#modal) | 单位须为 mm；转速/进给不得超登记上限 / Millimetre units; spindle/feed within the registered caps |
+| [modal](docs/checks.md#modal) | 单位须为 mm；下刀/探针 F 扫描；转速/进给按数据层级核上限；非旋转附件转动 FAIL、无刀具声明 WARN、激光模式状态 / Millimetre units; plunge/probe feed scan; tiered spindle/feed caps; rotating non-rotating attachment FAILs, no tool declaration WARNs, laser-mode state |
 | [north-overhang](docs/checks.md#north-overhang) | 坯料北缘悬出不得超过北墙限 / Blank north overhang vs the north-wall limit |
 | [gantry-fit](docs/checks.md#gantry-fit) | 声明障碍物须装进龙门剖面 / Declared obstacles must fit the gantry profile |
 | [zone-overlap](docs/checks.md#zone-overlap) | 本单障碍物不得摆进机器级禁区 / Per-job obstacles must not sit inside machine forbidden zones |
@@ -109,11 +109,11 @@ placeholder values** — real checks need your own machine's data
 (see the configuration doc).
 
 一份真实报告（示例配置、节选；完整逐行讲解见使用指南）——
-转速超限被 `modal` 判 FAIL，退出码 1：
+转速超限被 `modal` 判 WARN（规格分叉，不是碰撞）：
 
 A real report (example config, trimmed; the guide walks through
 a full report line by line) — an over-cap spindle is a `modal`
-FAIL, exit code 1:
+WARN (a specification divergence, not a collision):
 
 ```text
 nccheck: bad_modal_rpm.nc
@@ -128,12 +128,12 @@ nccheck: bad_modal_rpm.nc
        INFO: deepest cut (Z -2.00) leaves 8.00 mm under the cut (line 14)
 [WARN] tool-data: Tool data vs library database
        WARN: T3: no tool database available; tool data unverified (using file header values)
-[FAIL] modal: Units and spindle/feed caps
-       FAIL: spindle speed 13000 rpm exceeds the 12000 rpm cap (line 12)
+[WARN] modal: Units, feed scan and spindle/feed caps
+       WARN: spindle speed 13000 rpm exceeds the 12000 rpm cap (line 12)
 [SKIP] north-overhang: Blank north edge vs north wall
        INFO: no blank placement given (--blank-north or --blank-polygon); north-overhang check skipped
 
-verdict: FAIL
+verdict: PASS
 ```
 
 ## 结论与退出码 / Verdicts and exit codes

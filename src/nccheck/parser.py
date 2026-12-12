@@ -47,7 +47,14 @@ class Segment:
     tool: int | None
     spindle_rpm: float | None
     feed: float | None
+    # M3/M4 state. Inside laser mode (M321..M322) the same state is
+    # the laser output, not rotation: M3 S<0-1> sets the power
+    # fraction and M5 turns the laser off. Rotation is therefore
+    # spindle_on and not laser_mode; laser output is spindle_on
+    # and laser_mode. Checks must use that reading, never the raw
+    # flag alone.
     spindle_on: bool
+    laser_mode: bool = False
     # False for the first segment in a file: the head's position before
     # the program starts is unknown, so that start point is an artefact
     # of the parser, not a programmed position.
@@ -217,12 +224,35 @@ class Program:
     material_name: str | None = None
     unit_header: str | None = None
     has_header: bool = False
+    # True when the file ever entered laser mode (M321).
     laser_mode: bool = False
+    # False for synthesised project-file programs (.mks): their
+    # segments carry operation parameters, not a programmed modal
+    # stream, so spindle/laser state checks must skip loudly
+    # rather than judge synthesised state.
+    has_modal_stream: bool = True
+    # True when the program contains a T word or an M6 anywhere:
+    # the file declares which tool it expects to be loaded.
+    saw_tool_declaration: bool = False
+    # Modal events in program order, for the spindle-state checks:
+    # dicts with kind ('spindle_start', 'spindle_stop',
+    # 'tool_change', 'laser_enter', 'laser_exit', 's_word',
+    # 'program_end'), line, and the state in effect (tool,
+    # spindle_on, laser_mode, rpm where relevant).
+    modal_events: list[dict] = field(default_factory=list)
+    # State at end of file (after the last line).
+    end_spindle_on: bool = False
+    end_laser_mode: bool = False
     saw_g21: bool = False
     saw_g20: bool = False
     tools_used: list[int] = field(default_factory=list)
     max_spindle: tuple[float, int] | None = None  # (value, line)
     max_feed: tuple[float, int] | None = None
+    # Tool-change events (line, tool, modal feed in effect at the
+    # change). Recorded for the feed scan's report data; the macro
+    # semantics behind a change are not modelled, so these are
+    # never judged, only recorded.
+    tool_changes: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     # Explicit frame assertion for synthesised programs (project-file
     # adapter): None keeps the header-based behaviour.
@@ -352,6 +382,7 @@ def parse_program(text: str, g54_offset: tuple[float, float],
     rpm: float | None = None
     feed: float | None = None
     spindle_on = False
+    laser_mode_state = False
 
     def emit(line_no, kind, nx, ny, nz, nzh):
         nonlocal px, py, pz, pzh
@@ -360,7 +391,7 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 line=line_no, kind=kind, x0=px, y0=py, x1=nx, y1=ny,
                 z0=pz, z1=nz, zh0=pzh, zh1=nzh,
                 tool=tool, spindle_rpm=rpm, feed=feed,
-                spindle_on=spindle_on))
+                spindle_on=spindle_on, laser_mode=laser_mode_state))
         px, py, pz, pzh = nx, ny, nz, nzh
 
     for line_no, raw in enumerate(text.splitlines(), start=1):
@@ -381,15 +412,37 @@ def parse_program(text: str, g54_offset: tuple[float, float],
             continue
 
         gvals = words.get("G", [])
-        if 321.0 in words.get("M", []):
+        mvals = words.get("M", [])
+        # Within one block the execution order of M words is not
+        # defined by the file; the order below takes the benign
+        # reading of combined blocks (mode switch before start,
+        # stop before tool change, tool change before start) so a
+        # combined block is not judged on an ordering the file
+        # never stated.
+        if 321.0 in mvals:
+            laser_mode_state = True
             prog.laser_mode = True
-        if 3.0 in words.get("M", []):
-            spindle_on = True
-        if 5.0 in words.get("M", []):
-            spindle_on = False
+            prog.modal_events.append(
+                {"kind": "laser_enter", "line": line_no,
+                 "tool": tool, "spindle_on": spindle_on,
+                 "laser_mode": True})
+        if 322.0 in mvals:
+            laser_mode_state = False
+            prog.modal_events.append(
+                {"kind": "laser_exit", "line": line_no,
+                 "tool": tool, "spindle_on": spindle_on,
+                 "laser_mode": False})
         if "S" in words:
             rpm = words["S"][-1]
-            if prog.max_spindle is None or rpm > prog.max_spindle[0]:
+            prog.modal_events.append(
+                {"kind": "s_word", "line": line_no, "tool": tool,
+                 "spindle_on": spindle_on,
+                 "laser_mode": laser_mode_state, "rpm": rpm})
+            # In laser mode S is a power fraction, not a spindle
+            # speed; it must not enter the spindle-cap maximum.
+            if not laser_mode_state and (
+                    prog.max_spindle is None
+                    or rpm > prog.max_spindle[0]):
                 prog.max_spindle = (rpm, line_no)
         if "F" in words:
             feed = words["F"][-1]
@@ -397,10 +450,36 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 prog.max_feed = (feed, line_no)
         if "T" in words:
             pending_tool = int(words["T"][-1])
-        if 6.0 in words.get("M", []) and pending_tool is not None:
-            tool = pending_tool
-            if tool not in prog.tools_used:
-                prog.tools_used.append(tool)
+            prog.saw_tool_declaration = True
+        if 5.0 in mvals:
+            spindle_on = False
+            prog.modal_events.append(
+                {"kind": "spindle_stop", "line": line_no,
+                 "tool": tool, "spindle_on": False,
+                 "laser_mode": laser_mode_state})
+        if 6.0 in mvals:
+            prog.saw_tool_declaration = True
+            prog.modal_events.append(
+                {"kind": "tool_change", "line": line_no,
+                 "tool": pending_tool, "spindle_on": spindle_on,
+                 "laser_mode": laser_mode_state})
+            if pending_tool is not None:
+                tool = pending_tool
+                if tool not in prog.tools_used:
+                    prog.tools_used.append(tool)
+                prog.tool_changes.append(
+                    {"line": line_no, "tool": tool, "feed": feed})
+        if 3.0 in mvals or 4.0 in mvals:
+            spindle_on = True
+            prog.modal_events.append(
+                {"kind": "spindle_start", "line": line_no,
+                 "tool": tool, "spindle_on": True,
+                 "laser_mode": laser_mode_state, "rpm": rpm})
+        if 2.0 in mvals or 30.0 in mvals:
+            prog.modal_events.append(
+                {"kind": "program_end", "line": line_no,
+                 "tool": tool, "spindle_on": spindle_on,
+                 "laser_mode": laser_mode_state})
 
         machine_frame = 53.0 in gvals
         is_probe = 38.2 in gvals
@@ -469,13 +548,16 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 prog.segments.append(Segment(
                     line=line_no, kind="feed", x0=sx, y0=sy, x1=ax_, y1=ay_,
                     z0=sz, z1=az, zh0=szh, zh1=azh, tool=tool,
-                    spindle_rpm=rpm, feed=feed, spindle_on=spindle_on))
+                    spindle_rpm=rpm, feed=feed, spindle_on=spindle_on,
+                    laser_mode=laser_mode_state))
                 sx, sy, sz, szh = ax_, ay_, az, azh
             px, py, pz, pzh = nx, ny, nz, nzh
         else:
             emit(line_no, "rapid" if motion_mode == 0 else "feed",
                  nx, ny, nz, nzh)
 
+    prog.end_spindle_on = spindle_on
+    prog.end_laser_mode = laser_mode_state
     if prog.segments:
         prog.segments[0].start_known = False
     return prog

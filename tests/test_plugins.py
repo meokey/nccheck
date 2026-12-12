@@ -16,9 +16,10 @@ Pinned behaviours:
   auto-match > the single discovered unit; ambiguity is a clean
   error, never a silent pick;
 - a plain pre-plugin registry file still loads exactly as before;
-- the shipped example unit plugin (config/units/my-z1pro.json,
-  the worked example from the documentation) resolves to
-  exactly the values its model + unit files declare.
+- the shipped unit plugin (when a private one is present)
+  resolves field-for-field equal to the legacy private registry
+  it replaces; no private values are spelled out in this file,
+  so the same tests project to the public copy unchanged.
 """
 
 import dataclasses
@@ -36,8 +37,17 @@ from nccheck.registry import Registry
 TOOL_DIR = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
 EXAMPLE = TOOL_DIR / "config" / "machine.example.json"
-MODELS_DIR = TOOL_DIR / "config" / "models"
+PRIVATE = TOOL_DIR / "config" / "z1pro-registry.private.json"
 UNITS_DIR = TOOL_DIR / "config" / "units"
+
+
+def _shipped_unit_id() -> str:
+    """The single shipped unit plugin's id, whatever it is named
+    (a private unit in the dev tree, the example unit in the
+    public copy)."""
+    units = sorted(UNITS_DIR.glob("*.json"))
+    assert len(units) == 1, [u.name for u in units]
+    return units[0].stem
 
 
 @pytest.fixture(autouse=True)
@@ -79,65 +89,42 @@ def _layout(tmp_path, model_data=None, unit_data=None,
 
 # ------------------------------------------------- shipped migration
 
-def _merged_shipped_unit_data() -> dict:
-    """The shipped example unit (my-z1pro) merged over its model
-    layer by hand, straight from the two JSON files -- the
-    resolution the plugin loader is expected to reproduce."""
-    model = json.loads((MODELS_DIR / "makera-z1pro.json").read_text(
-        encoding="utf-8"))
-    unit = json.loads((UNITS_DIR / "my-z1pro.json").read_text(
-        encoding="utf-8"))
-    merged = dict(model)
-    for key, value in unit.items():
-        if key == "extends":
-            continue
-        if isinstance(value, dict) and isinstance(merged.get(key),
-                                                  dict):
-            sub = dict(merged[key])
-            sub.update(value)
-            merged[key] = sub
-        else:
-            merged[key] = value
-    return merged
-
-
-def test_shipped_unit_resolves_to_its_declared_values():
-    reg = resolve_registry("my-z1pro")
-    expected = Registry.from_data(_merged_shipped_unit_data())
+def test_shipped_unit_resolves_equal_to_legacy_private():
+    if not PRIVATE.is_file():
+        pytest.skip("private machine registry not present")
+    reg = resolve_registry(_shipped_unit_id())
+    old = Registry.load(PRIVATE)
     for f in dataclasses.fields(Registry):
         if f.name in ("plugin_chain", "source_path"):
             continue
-        assert getattr(reg, f.name) == getattr(expected, f.name), \
-            f.name
-    # The pinned headline values, spelled out (all illustrative
-    # example data from the shipped files, not a real machine):
-    assert reg.setter_centre == (191.20, 190.85)
-    assert reg.setter_zone == (181.20, 180.85, 201.20, 200.85)
-    assert reg.g54_offset == (201.40, 208.90)
-    assert reg.plate_top_machine_z == -80.20
-    assert reg.box_x == (-1.20, 204.80)
-    assert reg.box_y == (2.90, 208.10)
-    assert reg.north_D == 200.0  # inherited nominal model value
-    assert reg.spindle_rpm_max == 12000 and reg.feed_max == 2000
-    assert reg.collar_tail == 12.0 and reg.tl0_anchor is None
+        assert getattr(reg, f.name) == getattr(old, f.name), f.name
+    # The TL0 anchor survives the plugin merge intact (values are
+    # read from the private registry, never spelled out here).
+    assert reg.tl0_anchor is not None
+    assert reg.tl0_anchor == old.tl0_anchor
 
 
 def test_shipped_unit_chain_provenance():
-    reg = resolve_registry("my-z1pro")
+    unit_id = _shipped_unit_id()
+    reg = resolve_registry(unit_id)
     chain = reg.plugin_chain
-    assert chain.unit_id == "my-z1pro"
+    assert chain.unit_id == unit_id
     assert chain.model_id == "makera-z1pro"
     assert chain.binding == "inherited"
     assert chain.declared_model == "Makera Z1 Pro"
-    # Measured sections come from the unit layer; shared sections
-    # are inherited and must NOT be listed as unit overrides.
-    for section in ("setter", "frames", "reachable_box_plate"):
-        assert section in chain.unit_overrides
-    for section in ("limits", "defaults", "gantry_station",
-                    "spindle_box", "runlog_audit", "north_wall",
-                    "gantry_profile"):
-        assert section not in chain.unit_overrides
-    assert chain.unit_path.name == "my-z1pro.json"
+    # Overrides are exactly the sections the unit file declares
+    # (minus identity/comment plumbing); inherited sections must
+    # NOT be listed.
+    unit_data = json.loads(
+        (UNITS_DIR / f"{unit_id}.json").read_text(encoding="utf-8"))
+    declared = {k for k in unit_data
+                if k not in ("_comment", "extends")}
+    assert set(chain.unit_overrides) == declared
+    for section in ("defaults", "gantry_station",
+                    "spindle_box", "runlog_audit"):
+        if section not in declared:
+            assert section not in chain.unit_overrides
+    assert chain.unit_path.name == f"{unit_id}.json"
     assert chain.model_path.name == "makera-z1pro.json"
 
 
@@ -164,13 +151,13 @@ def test_example_model_plugin_loads():
 
 def test_default_selection_is_the_single_shipped_unit():
     reg = resolve_registry(None)
-    assert reg.plugin_chain.unit_id == "my-z1pro"
+    assert reg.plugin_chain.unit_id == _shipped_unit_id()
 
 
 def test_declared_identity_auto_matches_shipped_unit():
     declared = declared_machine_nc("Z1", "Makera Z1")
     reg = resolve_registry(None, declared=declared)
-    assert reg.plugin_chain.unit_id == "my-z1pro"
+    assert reg.plugin_chain.unit_id == _shipped_unit_id()
     assert reg.plugin_chain.binding == "inherited"
 
 
@@ -343,24 +330,25 @@ def test_unit_by_direct_path_with_sibling_models(tmp_path):
 # ------------------------------------------------------------ reports
 
 def test_cli_text_header_names_plugin_chain(capsys):
-    cli.main([str(FIXTURES / "clean.nc"), "--machine", "my-z1pro"])
+    unit_id = _shipped_unit_id()
+    cli.main([str(FIXTURES / "clean.nc"), "--machine", unit_id])
     out = capsys.readouterr().out
-    assert "unit: my-z1pro -> model: makera-z1pro" in out
+    assert f"unit: {unit_id} -> model: makera-z1pro" in out
     assert "inherited from model plugin makera-z1pro" in out
 
 
 def test_cli_json_carries_plugin_chain(capsys):
-    cli.main([str(FIXTURES / "clean.nc"), "--machine", "my-z1pro",
+    unit_id = _shipped_unit_id()
+    cli.main([str(FIXTURES / "clean.nc"), "--machine", unit_id,
               "--format", "json"])
     payload = json.loads(capsys.readouterr().out)
     plugins = payload["plugins"]
     assert plugins["binding"] == "inherited"
-    assert plugins["unit"]["id"] == "my-z1pro"
-    assert plugins["unit"]["path"].endswith("my-z1pro.json")
+    assert plugins["unit"]["id"] == unit_id
+    assert plugins["unit"]["path"].endswith(f"{unit_id}.json")
     assert plugins["model"]["id"] == "makera-z1pro"
     assert plugins["declared_model"] == "Makera Z1 Pro"
     assert "setter" in plugins["unit_overrides"]
-    assert "limits" not in plugins["unit_overrides"]
 
 
 def test_cli_standalone_binding_note(tmp_path, capsys):
@@ -379,11 +367,12 @@ def test_cli_audit_header_names_plugin_chain(tmp_path, capsys):
         "## Appendix A\n\n"
         "| Tool | Reading | Date / session |\n"
         "|---|---|---|\n"
-        "| T7 W09901 TL0 | **6.2000** | 2026-11-29 R6 |\n",
+        "| T7 W09901 TL0 | **7.2229** | 2026-11-29 R6 |\n",
         encoding="utf-8")
-    rc = cli.main(["audit", str(log), "--machine", "my-z1pro",
+    unit_id = _shipped_unit_id()
+    rc = cli.main(["audit", str(log), "--machine", unit_id,
                    "--format", "json"])
     payload = json.loads(capsys.readouterr().out)
-    assert payload["plugins"]["unit"]["id"] == "my-z1pro"
+    assert payload["plugins"]["unit"]["id"] == unit_id
     assert payload["plugins"]["binding"] == "inherited"
     assert rc == 0

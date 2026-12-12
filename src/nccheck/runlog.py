@@ -174,7 +174,7 @@ def _merge_tl0(readings: list[Tl0Reading], new: Tl0Reading) -> None:
 
 
 def _table_tl0(line: str, lineno: int) -> Tl0Reading | None:
-    """One appendix-table row: ``| T10 W09907 TL0 | 5.363 |
+    """One appendix-table row: ``| T10 W09907 TL0 | 4.111 |
     2026-11-26 ... |``. Rows for setter touch values (not TL0)
     and non-TL0 rows (probe-to-blank deltas) are rejected."""
     cells = [c.strip() for c in line.strip().strip("|").split("|")]
