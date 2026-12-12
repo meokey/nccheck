@@ -631,6 +631,10 @@ def _op_program(op: Operation, stock, origin: tuple | None,
         max_spindle=(tool.spindle, 1)
         if tool and tool.spindle else None,
         max_feed=(tool.feed, 1) if tool and tool.feed else None)
+    # Synthesised from stored geometry + operation parameters:
+    # there is no programmed M-code stream, so spindle/laser
+    # state checks must skip (loudly) on this program.
+    prog.has_modal_stream = False
     if origin is not None:
         prog.frame_override = True
     return prog

@@ -1,7 +1,8 @@
 """Run-log audit tests (v0.3.2): extraction from the compiled
 MDI run-log format, the four audit findings, and the K-anchor
-stickout conversion. Synthetic fixtures pin each finding and the
-K-anchor stickout conversion.
+stickout conversion. Synthetic fixtures pin each finding; the
+real compiled wasteboard run log is audited opportunistically
+when present in this tree.
 """
 
 import json
@@ -14,6 +15,9 @@ from nccheck.registry import Registry
 from nccheck.runlog import audit_runlog, parse_runlog
 
 TOOL_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = TOOL_DIR.parents[1]
+REAL_LOG = REPO_ROOT / "05-projects" / "Wasteboard" / "small" / \
+    "wasteboard_small_south_runlog_2026-11-28_2026-11-29.md"
 
 MINUS = "\u2212"  # the compiled format mixes Unicode and ASCII minus
 
@@ -43,12 +47,12 @@ APPENDIX = """\
 
 | Tool | Reading | Date / session |
 |---|---|---|
-| T10 W09907 TL0 | 4.120 | 2026-11-26 manual tool change |
-| T10 W09907 TL0 | **4.121** | 2026-11-28 R0b (setter touches) |
-| T10 W09907 setter slow touch | {m}51.340 | 2026-11-28 R3 |
-| T7 W09901 TL0 | **7.8450** | 2026-11-29 R6 |
-| T7 W09901 TL0 | **7.8410** | 2026-11-29 R7 |
-| probe-to-blank delta | 2.410 / 2.416 | R3 / R4 |
+| T10 W09907 TL0 | 4.111 | 2026-11-26 manual tool change |
+| T10 W09907 TL0 | **4.112** | 2026-11-28 R0b (setter touches) |
+| T10 W09907 setter slow touch | {m}61.111 | 2026-11-28 R3 |
+| T7 W09901 TL0 | **7.2229** | 2026-11-29 R6 |
+| T7 W09901 TL0 | **7.2197** | 2026-11-29 R7 |
+| probe-to-blank delta | 2.111 / 2.222 | R3 / R4 |
 """.replace("{m}", MINUS)
 
 
@@ -60,39 +64,39 @@ def test_appendix_table_extraction():
     # The setter-touch row and the probe-delta row are not TL0.
     assert set(by_tool) == {7, 10}
     t10 = sorted(by_tool[10], key=lambda r: r.value)
-    assert [r.value for r in t10] == [4.120, 4.121]
+    assert [r.value for r in t10] == [4.111, 4.112]
     assert t10[0].date == "2026-11-26"
     assert t10[1].date == "2026-11-28" and t10[1].session == "R0b"
     t7 = sorted(by_tool[7], key=lambda r: r.value)
-    assert [r.value for r in t7] == [7.8410, 7.8450]
+    assert [r.value for r in t7] == [7.2197, 7.2229]
 
 
 def test_prose_extraction_merges_with_appendix():
     text = ("## Calibration (2026-11-28)\n\n"
             "### R0b Tool measurement\n"
-            f"- touches {MINUS}58.260 / {MINUS}58.205 -> "
-            "**TL0(T10) = 4.121** (vs 2026-11-26 reading 4.120)\n"
+            f"- touches {MINUS}61.161 / {MINUS}61.101 -> "
+            "**TL0(T10) = 4.112** (vs 2026-11-26 reading 4.111)\n"
             "### R0a Power-up\n"
-            "- \u63a2\u9488 TL0 = 0.0050 after homing\n"
+            "- \u63a2\u9488 TL0 = 0.0042 after homing\n"
             + "\n" + APPENDIX)
     log = parse_runlog(text)
     t10 = [r for r in log.tl0 if r.tool == 10]
-    # Prose 4.121 (heading date 2026-11-28) merges with the
-    # appendix row of the same value/date; 4.120 stays separate.
-    assert sorted(r.value for r in t10) == [4.120, 4.121]
-    merged = [r for r in t10 if r.value == 4.121][0]
+    # Prose 4.112 (heading date 2026-11-28) merges with the
+    # appendix row of the same value/date; 4.111 stays separate.
+    assert sorted(r.value for r in t10) == [4.111, 4.112]
+    merged = [r for r in t10 if r.value == 4.112][0]
     assert merged.date == "2026-11-28" and merged.session == "R0b"
     # The probe is tool 0.
-    assert [r.value for r in log.tl0 if r.tool == 0] == [0.0050]
+    assert [r.value for r in log.tl0 if r.tool == 0] == [0.0042]
 
 
 def test_prb_both_formats_and_plate_prose_ignored():
-    text = ("- raw [PRB:-101.250, -102.500, -70.000:1] trigger\n"
-            f"- compiled PRB **[{MINUS}135.250, {MINUS}68.750]** folded\n"
-            "- folded plate value (98.750, 61.250) is not a reading\n")
+    text = ("- raw [PRB:-101.111, -102.222, -70.000:1] trigger\n"
+            f"- compiled PRB **[{MINUS}130.111, {MINUS}71.222]** folded\n"
+            "- folded plate value (100.111, 55.222) is not a reading\n")
     log = parse_runlog(text)
     assert [(p.x, p.y) for p in log.prb] == [
-        (-101.250, -102.500), (-135.250, -68.750)]
+        (-101.111, -102.222), (-130.111, -71.222)]
     assert log.prb[0].z == -70.0 and log.prb[1].z is None
 
 
@@ -183,15 +187,15 @@ def test_alarm_events_are_info(example_registry):
 # K anchor
 # ---------------------------------------------------------------------
 
-SERIES = """\
+REAL_SERIES = """\
 ## Appendix A
 
 | Tool | Reading | Date / session |
 |---|---|---|
-| T10 W09907 TL0 | 4.120 | 2026-11-26 manual |
-| T10 W09907 TL0 | **4.121** | 2026-11-28 R0b |
-| T7 W09901 TL0 | **7.8450** | 2026-11-29 R6 |
-| T7 W09901 TL0 | **7.8410** | 2026-11-29 R7 |
+| T10 W09907 TL0 | 4.111 | 2026-11-26 manual |
+| T10 W09907 TL0 | **4.112** | 2026-11-28 R0b |
+| T7 W09901 TL0 | **7.2229** | 2026-11-29 R6 |
+| T7 W09901 TL0 | **7.2197** | 2026-11-29 R7 |
 """
 
 
@@ -199,7 +203,7 @@ def _anchored_registry(tmp_path) -> Registry:
     data = json.loads(
         (TOOL_DIR / "config" / "machine.example.json").read_text(
             encoding="utf-8"))
-    data["tl0_anchor"] = {"tool_number": 10, "tl0": 4.121,
+    data["tl0_anchor"] = {"tool_number": 10, "tl0": 4.112,
                           "stickout_mm": 40.0}
     path = tmp_path / "anchored.json"
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -208,26 +212,26 @@ def _anchored_registry(tmp_path) -> Registry:
 
 def test_anchor_conversion_uses_latest_per_tool(tmp_path):
     reg = _anchored_registry(tmp_path)
-    report = _audit(SERIES, reg)
+    report = _audit(REAL_SERIES, reg)
     assert report.stickout is not None
     entries = {e.tool: e for e in report.stickout}
     # Anchor tool converts to its own measured stickout exactly.
-    assert entries[10].tl0 == 4.121
+    assert entries[10].tl0 == 4.112
     assert entries[10].stickout_mm == pytest.approx(40.0, abs=1e-9)
-    # T7 latest reading is 7.8410 (2026-11-29 R7), not 7.8450.
-    assert entries[7].tl0 == 7.8410
+    # T7 latest reading is 7.2197 (2026-11-29 R7), not 7.2229.
+    assert entries[7].tl0 == 7.2197
     assert entries[7].date == "2026-11-29"
     assert entries[7].stickout_mm == pytest.approx(
-        40.0 + (7.8410 - 4.121), abs=1e-9)
+        40.0 + (7.2197 - 4.112), abs=1e-9)
 
 
 def test_anchor_absent_is_consistency_only(example_registry, tmp_path,
                                            capsys):
-    report = _audit(SERIES, example_registry)
+    report = _audit(REAL_SERIES, example_registry)
     assert report.stickout is None
     assert any("consistency-only" in n for n in report.notes)
     # --tl0-out with no anchor writes nothing.
-    log_path = _write(tmp_path, SERIES)
+    log_path = _write(tmp_path, REAL_SERIES)
     out_path = tmp_path / "evidence.json"
     rc = cli.main(["audit", str(log_path), "--config",
                    str(TOOL_DIR / "config" / "machine.example.json"),
@@ -242,10 +246,10 @@ def test_tl0_out_evidence_file(tmp_path, capsys):
     data = json.loads(
         (TOOL_DIR / "config" / "machine.example.json").read_text(
             encoding="utf-8"))
-    data["tl0_anchor"] = {"tool_number": 10, "tl0": 4.121,
+    data["tl0_anchor"] = {"tool_number": 10, "tl0": 4.112,
                           "stickout_mm": 40.0}
     reg_path.write_text(json.dumps(data), encoding="utf-8")
-    log_path = _write(tmp_path, SERIES)
+    log_path = _write(tmp_path, REAL_SERIES)
     out_path = tmp_path / "evidence.json"
     rc = cli.main(["audit", str(log_path), "--config", str(reg_path),
                    "--tl0-out", str(out_path)])
@@ -256,7 +260,7 @@ def test_tl0_out_evidence_file(tmp_path, capsys):
     assert entries[7]["source"] == "runlog-derived"
     assert entries[7]["date"] == "2026-11-29"
     assert entries[7]["stickout_mm"] == pytest.approx(
-        40.0 + (7.8410 - 4.121), abs=1e-9)
+        40.0 + (7.2197 - 4.112), abs=1e-9)
     assert "stickout conversion" in capsys.readouterr().out
 
 
@@ -306,3 +310,24 @@ def test_cli_audit_zh_locale(tmp_path, capsys):
     out = capsys.readouterr().out
     assert rc == 0 and "\u7ed3\u8bba\uff1aPASS" in out
     assert "TL0 \u5e8f\u5217" in out
+
+
+# ---------------------------------------------------------------------
+# The real compiled run log (opportunistic)
+# ---------------------------------------------------------------------
+
+def test_real_runlog_audits_clean(private_registry):
+    if not REAL_LOG.is_file():
+        pytest.skip("compiled run log not present in this tree")
+    log = parse_runlog(REAL_LOG.read_text(encoding="utf-8"))
+    tools = {r.tool for r in log.tl0}
+    assert {7, 10} <= tools
+    for tool in (7, 10):
+        values = sorted(r.value for r in log.tl0 if r.tool == tool)
+        assert len(values) == 2 and values[1] - values[0] < 0.01
+    assert len(log.g54) == 3 and len(log.prb) == 2
+    assert [a.session for a in log.alarms] == ["R6", "R7"]
+    report = audit_runlog(log, private_registry)
+    assert [f for f in report.findings if f.severity == "FAIL"] == []
+    assert [f for f in report.findings if f.severity == "WARN"] == []
+    assert not report.failed

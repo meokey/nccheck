@@ -286,44 +286,93 @@ trap: in the custom-tool table `cutterDiameter` is the
 
 ## modal
 
-单位与主轴/进给上限 / Units and spindle/feed caps
+单位、F 值扫描、主轴/进给上限与转动状态 / Units, feed scan,
+spindle/feed caps and rotation state
 
-**查什么 / What it catches.** 程序的模态前提：单位制、主轴
-转速与进给是否超过登记册给这台机器定的适配上限。英制文
-件按毫米解释会把所有尺寸放大 25.4 倍；转速/进给超限是别
-人的机器参数原样搬过来的最常见形态。
-The program's modal premises: the unit system, and whether
-spindle speed and feed exceed the caps registered for this
-machine. An inch file read as millimetres scales everything
-25.4×; over-cap speeds and feeds are the most common form of
-another machine's settings arriving unedited.
+**查什么 / What it catches.** 程序的模态前提与主轴状态：单
+位制；下刀/探针进给是否被通用快速 F 污染；转速与进给是否
+超过按数据层级登记的上限；以及转动是否适当——非旋转附件
+不得被命令转动、切新料时主轴必须在转、探针移动时主轴必须
+停、激光模式（M321/M322）内 S 是 0–1 功率分数而非转速。
+The program's modal premises and spindle state: the unit
+system; whether plunge/probe feeds are contaminated by a
+generic fast F; whether spindle speed and feed exceed the
+caps registered for their data tier; and whether rotation is
+appropriate — a non-rotating attachment must never be
+commanded to rotate, cutting new material requires the
+spindle turning, probe moves require it stopped, and inside
+laser mode (M321/M322) S is a 0–1 power fraction, not an rpm.
 
-**何时触发 / When it fires.** 出现 G20 → 触发；既无 G21、
-文件头也没声明 mm → 警告。主轴最高转速 > 登记上限 → 触
-发；最高进给 > 登记上限 → 触发。激光模式下不按主轴口径
-判（INFO 注明）。
-G20 present → fires; neither G21 nor an mm unit header →
-warn. Maximum spindle speed above the registered cap →
-fires; maximum feed above the cap → fires. In laser mode the
-spindle criteria do not apply (an INFO says so).
+**何时触发 / When it fires.** G20 → 触发；既无 G21、文件头
+也没声明 mm → 警告。下刀切入新料的 F 远超该刀在文件内的
+自身下刀预设（接近/重入空走、抬刀、XY 移动不算）→ 警告；
+探针进给超上限 → 警告。转速/进给超厂商公布值、超固件钳制
+限（执行会被静默钳制、与文件意图分叉）或超单机自声明上限
+→ 警告并注明层级；逐轴分量仅在配置声明 `axis_feed_max`
+时查，未声明明示未查。声明为探针/笔/拖刀（补充文件
+`kind`）的刀在激光模式外转动 → 触发；激光刀未声明 M321
+就转动、激光 S 超出 0–1、激光开着快速移动、模式内换刀、
+结束时激光未关或模式未关闭 → 警告。探针移动时主轴在转、
+切新料时主轴停转、转动中换刀、结束时主轴未停 → 警告。
+全文件无刀具声明（无 T/M6）却转动或切削 → 警告（预装合
+法但身份不可验）；纯激光文件与不转动不切削的文件只记
+INFO。工程文件（.mks）无 M 码流：F 扫描与主轴/激光状态
+明示未查，工序未声明刀具身份时才报无声明。
+G20 fires; neither G21 nor an mm header warns. A plunge into
+new material far above the tool's own in-file plunge preset
+(approach/re-entry air moves, retracts and XY moves do not
+count) warns; probe feed above the ceiling warns. Speed/feed
+over the vendor-published cap, over the firmware clamp
+(execution is silently clamped and diverges from the file),
+or over a user-declared cap warns, citing the tier; per-axis
+components are checked only when `axis_feed_max` is
+declared, otherwise the skip is stated. A tool declared
+probe/pen/drag_knife (supplement `kind`) rotating outside
+laser mode fires; a laser tool rotating without M321, laser
+S outside 0–1, rapid travel with the laser on, tool change
+inside laser mode, and ending with the laser on or the mode
+unclosed warn. Probe moves with the spindle turning, cutting
+new material with it off, tool change while turning, and
+ending with it turning warn. No tool declaration (no T/M6)
+in a file that rotates or cuts warns (pre-installing is
+legitimate but unverifiable); pure laser files and files that
+never rotate or cut are INFO only. Project files (.mks) have
+no M-code stream: the feed scan and spindle/laser state are
+stated as not checked, and no-declaration fires only when an
+operation declares no tool identity.
 
-**严重度 / Severity.** G20、转速超限、进给超限 = FAIL；
-单位未声明 = WARN。
-G20, over-cap spindle, over-cap feed = FAIL; undeclared
-units = WARN.
+**严重度 / Severity.** G20、非旋转附件转动 = FAIL；其余上
+述触发 = WARN（超限是规格分叉，不是碰撞）；无刀具声明可
+由 `defaults.no_tool_declaration_severity: "info"` 降为
+INFO；未查项以 INFO 明示，绝不静默。
+G20 and a rotating non-rotating attachment FAIL; the other
+triggers above WARN (an over-cap value is a specification
+divergence, not a collision); no-declaration can be
+downgraded to INFO with
+`defaults.no_tool_declaration_severity: "info"`; unchecked
+items are stated as INFO, never silent.
 
 **怎么办 / What to do.** 超限值多半来自另一台机器或另一套
-预设：回 Studio 按这台机器的上限改预设后重新导出。不要为
-了让报告变绿去抬登记册上限——上限是机器的适配值，不是报
-告的过滤器。
+预设：回 Studio 按这台机器的上限改预设后重新导出，不要抬
+登记册上限让报告变绿。下刀 F 污染回 CAM 查下刀预设是否被
+通用值覆盖。附件转动先停：确认文件声明的刀与实装附件一
+致、激光作业带 M321。无声明警告可在文件里加一条哪怕冗余
+的换刀指令作双重确认，或在配置里降级。
 Over-cap values usually come from another machine or preset
-set: fix the preset in Studio to this machine's caps and
-re-export. Do not raise the registry caps to make a report
-green — the caps are the machine's adapted limits, not a
-report filter.
+set: fix the preset in Studio and re-export; do not raise
+registry caps to green a report. For plunge-F contamination,
+check whether CAM overwrote the plunge preset with a generic
+value. For a rotating attachment, stop and confirm the
+declared tool matches what is mounted, and that laser work
+carries M321. The no-declaration warning can be answered by
+adding even a redundant tool-change command as a
+double-check, or downgraded in config.
 
 相关配置 / Related config: `limits.spindle_rpm_max`、
-`limits.feed_max`。
+`limits.feed_max`、`limits.*_published`、
+`limits.feed_firmware_clamp`、`limits.axis_feed_max`、
+`defaults.plunge_feed_ratio`、`defaults.probe_feed_warn`、
+`defaults.no_tool_declaration_severity`、补充文件 `kind`。
 
 ---
 

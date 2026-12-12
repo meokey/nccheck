@@ -91,7 +91,7 @@ nccheck: clean.nc
        INFO: deepest cut (Z -2.00) leaves 8.00 mm under the cut (line 14)
 [WARN] tool-data: Tool data vs library database
        WARN: T3: no tool database available; tool data unverified (using file header values)
-[PASS] modal: Units and spindle/feed caps
+[PASS] modal: Units, feed scan and spindle/feed caps
 [PASS] spindle-box: Spindle assembly sweep (3D moving obstacle)
 
 verdict: PASS
@@ -133,10 +133,13 @@ arbitrary blank outline.
 
 ## 逐行读一份报告 / Reading a report line by line
 
-以一份真实 FAIL 报告为例（测试文件，转速被故意设为 13000）：
+以一份真实报告为例（测试文件，转速被故意设为 13000，超过
+示例上限 12000——超限是规格分叉，判 WARN 不判 FAIL）：
 
-Using a real FAIL report (a test file whose spindle was
-deliberately set to 13000 rpm):
+Using a real report (a test file whose spindle was
+deliberately set to 13000 rpm, over the example 12000 cap —
+an over-cap value is a specification divergence, so it
+WARNs rather than FAILs):
 
 ```text
 nccheck: bad_modal_rpm.nc
@@ -153,12 +156,12 @@ nccheck: bad_modal_rpm.nc
        INFO: deepest cut (Z -2.00) leaves 8.00 mm under the cut (line 14)
 [WARN] tool-data: Tool data vs library database
        WARN: T3: no tool database available; tool data unverified (using file header values)
-[FAIL] modal: Units and spindle/feed caps
-       FAIL: spindle speed 13000 rpm exceeds the 12000 rpm cap (line 12)
+[WARN] modal: Units, feed scan and spindle/feed caps
+       WARN: spindle speed 13000 rpm exceeds the 12000 rpm cap (line 12)
 [SKIP] north-overhang: Blank north edge vs north wall
        INFO: no blank placement given (--blank-north or --blank-polygon); north-overhang check skipped
 
-verdict: FAIL
+verdict: PASS
 ```
 
 - **页眉**回答"这份结论是谁的"：登记册名与文件、参数所属机
@@ -203,7 +206,7 @@ The same report in Chinese (`--lang zh`, trimmed):
        INFO: 文件声明的机器是「Example Machine」，与登记册参数所属机器「Example Z1」一致
 [WARN] tool-data: 刀具数据与刀库核对
        WARN: T3：无可用刀具数据库；刀具数据未核实（使用文件头数值）
-[FAIL] modal: 单位与主轴/进给上限
+[WARN] modal: 单位、F 值扫描与主轴/进给上限
 ```
 
 ## 检查 .mks 工程：摆放与 SKIP / Checking an .mks project: placement and SKIP
@@ -322,8 +325,8 @@ your Studio library:
   real downloaded fixture project produced:
 
 ```text
-[FAIL] modal: Units and spindle/feed caps
-       FAIL: spindle speed 12500 rpm exceeds the 12000 rpm cap (line 1)
+[WARN] modal: Units, feed scan and spindle/feed caps
+       WARN: spindle speed 12500 rpm exceeds the 12000 rpm cap (line 1)
 [WARN] stock-bounds: Toolpath inside stock outline
        WARN: toolpath reaches (205.49, 2.05) mm, outside the stock outline
              202.60 x 102.00 mm by more than the tool radius (1.59 mm)

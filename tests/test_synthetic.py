@@ -47,13 +47,15 @@ def test_z_floor_violation(example_registry, synthetic_library):
 
 
 def test_modal_rpm_violation(example_registry, synthetic_library):
+    # Over-cap spindle is a warning, not a FAIL (data-tier severity:
+    # a specification divergence, not a collision).
     res = run("bad_modal_rpm.nc", example_registry, synthetic_library)
-    assert res["modal"].status == "FAIL"
+    assert res["modal"].status == "WARN"
 
 
 def test_modal_feed_violation(example_registry, synthetic_library):
     res = run("bad_modal_feed.nc", example_registry, synthetic_library)
-    assert res["modal"].status == "FAIL"
+    assert res["modal"].status == "WARN"
 
 
 def test_tool_diameter_mismatch(example_registry, synthetic_library):

@@ -107,8 +107,8 @@ with a genuine exceedance in the same real downloaded file —
 for example:
 
 ```text
-[FAIL] modal: Units and spindle/feed caps
-       FAIL: spindle speed 12500 rpm exceeds the 12000 rpm cap (line 1)
+[WARN] modal: Units, feed scan and spindle/feed caps
+       WARN: spindle speed 12500 rpm exceeds the 12000 rpm cap (line 1)
 ```
 
 **处置 / Fix.** 逐条分诊：刀号与刀径都对得上、只有名字

@@ -4,10 +4,6 @@ The corpus is local-only: the user's own wasteboard project files in
 this repository tree plus third-party Z1 Pro projects staged under
 hidden_files/corpus-staging (never distributed). Every test skips
 gracefully when its corpus file is absent, as the golden NC tests do.
-
-In this public copy the corpus can never be present, so the corpus
-tests always skip; their expected values are synthetic placeholders,
-not any real project's parameters.
 """
 
 import io
@@ -91,13 +87,13 @@ def test_pins_extraction_exact():
     assert tool.diameter == pytest.approx(3.18)
     assert tool.spindle == 12000
     assert tool.feed == 2000
-    assert tool.plunge_feed == 500
+    assert tool.plunge_feed == 660
     assert tool.step_down == pytest.approx(1.2)
     assert tool.step_over_mm == pytest.approx(1.59)
-    assert op.end_depth == pytest.approx(10.50)
-    assert op.zmin == pytest.approx(-10.50, abs=0.01)
+    assert op.end_depth == pytest.approx(12.78)
+    assert op.zmin == pytest.approx(-12.78, abs=0.01)
     assert op.n_vertices > 20000
-    assert project.stock == pytest.approx((200.0, 150.0, 12.0))
+    assert project.stock == pytest.approx((228.6, 142.9, 13.18))
 
 
 def test_surfacing_extraction():
@@ -107,13 +103,13 @@ def test_surfacing_extraction():
     assert op.tool is not None
     assert op.tool.number == 7
     assert op.tool.diameter == pytest.approx(25.4)
-    assert op.zmin == pytest.approx(-0.30, abs=0.01)
+    assert op.zmin == pytest.approx(-0.33, abs=0.01)
 
 
 def test_stock_spec_discrepancy_is_an_info(private_registry, library):
     project = load_project(_find("pins"))
     notes = project_notes(project)
-    assert any(sev == "INFO" and "200.00" in msg and "150.00" in msg
+    assert any(sev == "INFO" and "228.37" in msg and "141.80" in msg
                for sev, msg in notes), notes
 
 
@@ -150,7 +146,7 @@ def test_verdict_equivalence_with_sibling_nc(mks_part, nc_name,
                          private_registry.g54_offset,
                          private_registry.plate_top_machine_z)
     ts = prog.stock["height"] if prog.stock else None
-    nc_opts = Options(stock_thickness=ts, blank_north=150.0,
+    nc_opts = Options(stock_thickness=ts, blank_north=142.9,
                       blank_west=0.0)
     nc_results = _by_id(run_checks(prog, private_registry, library,
                                    nc_opts))
@@ -193,7 +189,7 @@ def test_machine_block_never_governs(private_registry, library):
     the registry (2000 cap) and pass, and the discrepancy must be
     surfaced as a project note."""
     project = load_project(_find("pins"))
-    assert project.machine_block.get("max_feed") == 1500
+    assert project.machine_block.get("max_feed") == 1200
     per_op, _c = run_project_checks(project, private_registry, library,
                                     Options(), None)
     results = _by_id(per_op[0][1])
@@ -290,7 +286,7 @@ def test_prj_only_parameters(tmp_path, private_registry, library):
     per_op, _c = run_project_checks(project, private_registry, library,
                                     Options(), None)
     results = _by_id(per_op[0][1])
-    # Declared depth still judges against the stock: 10.50 of 12.00.
+    # Declared depth still judges against the stock: 12.78 of 13.18.
     assert results["z-floor"].status == "PASS"
     assert results["travel-box"].status == "SKIP"
     assert results["stock-bounds"].status == "SKIP"

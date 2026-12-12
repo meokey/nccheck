@@ -19,7 +19,7 @@ from .i18n import t
 from .library import Library
 from .parser import Program, Segment
 from .registry import Registry
-from .supplement import OalEntry
+from .supplement import NON_ROTATING_KINDS, TOOL_KINDS, OalEntry
 
 EPS = 0.01  # boundary tolerance (mm): measurement/rounding noise
 MAX_LISTED = 3  # individual findings listed per violation class
@@ -125,7 +125,10 @@ def _apply_formula_tier(info: ToolInfo, reg: Registry,
             not opts.tool_oal:
         return
     entry = opts.tool_oal.get(info.number)
-    if entry is None:
+    if entry is None or entry.oal_mm is None:
+        # No entry, or a kind-only entry (an attachment declared
+        # without an overall length): the formula tier does not
+        # apply.
         return
     est = entry.oal_mm - reg.collar_tail
     if info.flute_length is not None and est <= info.flute_length:
@@ -464,7 +467,408 @@ def check_z_floor(prog: Program, reg: Registry,
     return res
 
 
-def check_modal(prog: Program, reg: Registry) -> CheckResult:
+def _motion_feed_max(prog: Program) -> tuple[float, int] | None:
+    """Highest effective (modal) feed on an actual feed/probe move.
+
+    F words on non-motion lines (tool-change macros and the like)
+    set the modal value but move nothing; judging them against the
+    caps would report macro semantics this checker does not model.
+    Only segments count. Synthesised project programs carry the
+    operation feed on every segment, so they judge the same way.
+    """
+    best = None
+    for s in prog.segments:
+        # Laser-mode travel is not router-head motion; the feed
+        # caps do not apply to it.
+        if s.laser_mode:
+            continue
+        if s.kind in ("feed", "probe") and s.feed is not None:
+            if best is None or s.feed > best[0]:
+                best = (s.feed, s.line)
+    return best
+
+
+def _check_speed_caps(prog: Program, reg: Registry,
+                      res: CheckResult) -> None:
+    """Spindle/feed caps by data tier. Severity follows the tier:
+    over a vendor-published cap is a WARN (execution may still
+    follow the file); over the firmware clamp point is a strong
+    WARN (execution provably diverges — the firmware silently
+    clamps); over a lower unit-declared cap is a WARN citing that
+    cap. Nothing here FAILs: these are specification divergences,
+    not collisions."""
+    if prog.max_spindle:
+        rpm, line = prog.max_spindle
+        pub = reg.spindle_rpm_published
+        if pub is not None and rpm > pub + EPS:
+            res.add("WARN", t("modal.spindle_published",
+                              rpm=f"{rpm:.0f}", cap=f"{pub:.0f}"), line)
+        elif rpm > reg.spindle_rpm_max + EPS:
+            key = "modal.spindle_cap" if pub is not None \
+                else "modal.spindle"
+            res.add("WARN", t(key, rpm=f"{rpm:.0f}",
+                              cap=f"{reg.spindle_rpm_max:.0f}"), line)
+    motion = _motion_feed_max(prog)
+    if motion:
+        feed, line = motion
+        clamp = reg.feed_firmware_clamp
+        pub = reg.feed_max_published
+        if clamp is not None and feed > clamp + EPS:
+            res.add("WARN", t("modal.feed_clamp",
+                              feed=f"{feed:.0f}",
+                              clamp=f"{clamp:.0f}"), line)
+        elif pub is not None and feed > pub + EPS:
+            res.add("WARN", t("modal.feed_published",
+                              feed=f"{feed:.0f}", cap=f"{pub:.0f}"),
+                    line)
+        elif feed > reg.feed_max + EPS:
+            key = "modal.feed_cap" if pub is not None else "modal.feed"
+            res.add("WARN", t(key, feed=f"{feed:.0f}",
+                              cap=f"{reg.feed_max:.0f}"), line)
+    # Per-axis component speeds, only when the plugin declares
+    # per-axis limits. No declaration = not checked, said out loud
+    # (unless the file has no router motion at all, e.g. a pure
+    # laser file, where the skip would be noise).
+    if not reg.axis_feed_max:
+        if any(s.kind in ("feed", "probe") and not s.laser_mode
+               for s in prog.segments):
+            res.add("INFO", t("modal.axis_skip"))
+        return
+    worst: dict[str, tuple[float, int]] = {}
+    for s in prog.segments:
+        if s.laser_mode:
+            continue
+        if s.kind not in ("feed", "probe") or s.feed is None:
+            continue
+        dz = (s.z1 - s.z0) if (s.z0 is not None
+                               and s.z1 is not None) else 0.0
+        length = math.sqrt((s.x1 - s.x0) ** 2 + (s.y1 - s.y0) ** 2
+                           + dz ** 2)
+        if length <= 0:
+            continue
+        for axis, delta in (("x", s.x1 - s.x0), ("y", s.y1 - s.y0),
+                            ("z", dz)):
+            limit = reg.axis_feed_max.get(axis)
+            if limit is None:
+                continue
+            comp = s.feed * abs(delta) / length
+            if comp > limit + EPS and (
+                    axis not in worst or comp > worst[axis][0]):
+                worst[axis] = (comp, s.line)
+    for axis in sorted(worst):
+        comp, line = worst[axis]
+        res.add("WARN", t("modal.axis_feed", axis=axis.upper(),
+                          comp=f"{comp:.0f}",
+                          cap=f"{reg.axis_feed_max[axis]:.0f}"), line)
+
+
+def _material_scan(prog: Program) -> tuple[list[Segment],
+                                            list[Segment]]:
+    """One floor-map pass returning (material plunges, feed
+    segments cutting new material).
+
+    New material means ending below the stock top (program
+    Z < 0) and below the deepest floor previously reached at
+    that XY. Approach and re-entry moves (ending at/above the
+    stock top, or at a floor a previous pass already cut) cut
+    nothing new. A material plunge is the Z-only downward
+    special case (with a minimum Z travel, so micro Z steps
+    inside 3D contouring paths are not plunges). Laser-mode
+    segments neither cut nor update the floor map.
+    """
+    floor_at: dict[tuple[float, float], float] = {}
+    plunges: list[Segment] = []
+    new_material: list[Segment] = []
+    for s in prog.segments:
+        if s.laser_mode or s.kind != "feed" or s.z1 is None:
+            continue
+        key0 = (round(s.x0, 3), round(s.y0, 3))
+        key1 = (round(s.x1, 3), round(s.y1, 3))
+        if s.z1 < -EPS:
+            prior = max(floor_at.get(key0, 0.0),
+                        floor_at.get(key1, 0.0))
+            if s.z1 < prior - EPS:
+                new_material.append(s)
+                if (s.z0 is not None and s.feed is not None
+                        and abs(s.x1 - s.x0) < 1e-9
+                        and abs(s.y1 - s.y0) < 1e-9
+                        and s.z1 < s.z0 - 0.5):
+                    plunges.append(s)
+        if s.z1 < 0.0:
+            for key in (key0, key1):
+                if s.z1 < floor_at.get(key, 0.0):
+                    floor_at[key] = s.z1
+    return plunges, new_material
+
+
+def _check_plunge_scan(prog: Program, reg: Registry,
+                       res: CheckResult,
+                       plunges: list[Segment]) -> None:
+    """Modal-F contamination on material plunges (relative check,
+    runs regardless of machine data).
+
+    CAM output is known to stuff a generic fast F into Z moves.
+    Most such moves are approaches or re-entries that end at or
+    above the stock top, or exactly at the floor a previous pass
+    already cut — fast, but cutting nothing. The hazardous case is
+    a Z-only downward feed move that cuts *new* material (ends
+    below the stock top and below the deepest floor previously
+    reached at that XY) at a feed far above the tool's own plunge
+    preset. The preset is read from the file itself: the lowest
+    material-plunge feed that tool uses anywhere in the program.
+    A plunge is reported when its feed exceeds that preset by the
+    configured ratio (and a small absolute margin, so tiny presets
+    do not make noise), or exceeds an absolute ceiling when one is
+    configured. Retracts and XY moves are never reported.
+    """
+    if not plunges:
+        return
+    by_tool: dict[int | None, list[Segment]] = {}
+    for s in plunges:
+        by_tool.setdefault(s.tool, []).append(s)
+    for tool in sorted(by_tool, key=lambda v: (v is None, v)):
+        segs = by_tool[tool]
+        preset = min(s.feed for s in segs)
+        bad = [s for s in segs
+               if (s.feed > preset * reg.plunge_feed_ratio
+                   and s.feed > preset + 50.0)
+               or (reg.plunge_feed_warn is not None
+                   and s.feed > reg.plunge_feed_warn + EPS)]
+        if bad:
+            worst = max(bad, key=lambda s: s.feed)
+            res.add("WARN", t("modal.plunge_contamination",
+                              tool=tool if tool is not None else "?",
+                              feed=f"{worst.feed:.0f}",
+                              preset=f"{preset:.0f}",
+                              count=len(bad)), worst.line)
+        elif len({s.feed for s in segs}) == 1 and \
+                reg.plunge_feed_warn is None:
+            # Uniform plunge feed: no in-file reference exists to
+            # judge contamination against. Say so; do not guess.
+            res.add("INFO", t("modal.plunge_no_reference",
+                              tool=tool if tool is not None else "?",
+                              feed=f"{preset:.0f}"), segs[0].line)
+
+
+def _check_probe_scan(prog: Program, reg: Registry,
+                      res: CheckResult) -> None:
+    """Probe moves at abnormally high feed (relative/policy check).
+    A probe that arrives at cutting-feed speed can overshoot or
+    break the stylus; the ceiling is checker policy in config."""
+    bad = [s for s in prog.segments
+           if s.kind == "probe" and not s.laser_mode
+           and s.feed is not None
+           and s.feed > reg.probe_feed_warn + EPS]
+    if bad:
+        worst = max(bad, key=lambda s: s.feed)
+        res.add("WARN", t("modal.probe_feed",
+                          feed=f"{worst.feed:.0f}",
+                          cap=f"{reg.probe_feed_warn:.0f}",
+                          count=len(bad)), worst.line)
+
+
+def _tool_kind(tool: int | None,
+               opts: Options | None) -> tuple[str | None, str | None]:
+    """Declared kind of a tool from the supplement.
+
+    Returns (kind, unknown_raw). kind is one of TOOL_KINDS, or
+    None when the kind is not declared either way (no supplement
+    entry for the tool, or no supplement at all) -- unknown, not
+    'cutter'. An entry without a kind field declares a cutter
+    (the historical supplement content). An unrecognised kind
+    string returns (None, raw): unknown, reported by the caller,
+    never silently read as a cutter.
+    """
+    if tool is None or opts is None or not opts.tool_oal:
+        return None, None
+    entry = opts.tool_oal.get(tool)
+    if entry is None:
+        return None, None
+    if entry.kind is None:
+        return "cutter", None
+    kind = entry.kind.strip().lower()
+    if kind in TOOL_KINDS:
+        return kind, None
+    return None, entry.kind
+
+
+
+
+def _check_spindle_state(prog: Program, reg: Registry,
+                         opts: Options | None,
+                         res: CheckResult,
+                         new_material: list[Segment]) -> None:
+    """Spindle-rotation appropriateness (relative/state checks).
+
+    Rotation is M3/M4 state outside laser mode; inside laser
+    mode (M321..M322) the same state is laser output and is
+    judged by the laser rules instead. Tool kind is
+    user-declared supplement data, so a non-rotating attachment
+    commanded to rotate is a FAIL (full strength for that
+    machine, and a safety finding, not a specification
+    divergence). Where kind data does not exist the checks that
+    need it degrade to the unknown-kind reading and say so;
+    nothing is invented for machine models whose vendors have
+    published no attachment data.
+    """
+    events = prog.modal_events
+    starts = [e for e in events if e["kind"] == "spindle_start"]
+    changes = [e for e in events if e["kind"] == "tool_change"]
+    # One pass for the segment-state tallies (count + first line
+    # per class); corpus files run to hundreds of thousands of
+    # segments, so no per-class segment lists are built.
+    rotating_count = 0
+    rotating_by_tool: dict[int, list] = {}
+    rapid_on = [0, None]
+    probe_spinning = [0, None]
+    for s in prog.segments:
+        if s.laser_mode:
+            if s.kind == "rapid" and s.spindle_on:
+                rapid_on[0] += 1
+                if rapid_on[1] is None:
+                    rapid_on[1] = s.line
+            continue
+        if s.spindle_on:
+            rotating_count += 1
+            if s.tool is not None:
+                tally = rotating_by_tool.setdefault(s.tool, [0, s.line])
+                tally[0] += 1
+            if s.kind == "probe":
+                probe_spinning[0] += 1
+                if probe_spinning[1] is None:
+                    probe_spinning[1] = s.line
+
+    # Unknown kind strings: loud INFO, treated as unknown.
+    seen_tools = {n for n in prog.tools_used}
+    # Segment tools are a subset of tools_used (the parser only
+    # activates a tool at M6), so no segment scan is needed here.
+    seen_tools |= {e["tool"] for e in events if e.get("tool") is not None}
+    for num in sorted(seen_tools):
+        _, unknown = _tool_kind(num, opts)
+        if unknown is not None:
+            res.add("INFO", t("modal.kind_unknown", num=num,
+                              kind=unknown))
+
+    # Non-rotating attachment commanded to rotate (FAIL), and a
+    # laser attachment rotated without laser mode declared
+    # (WARN). Judged on state, not only on the M3 word: a tool
+    # changed in while the spindle was already turning is the
+    # same hazard with no second M3.
+    for num in sorted(seen_tools):
+        kind, _ = _tool_kind(num, opts)
+        if kind not in NON_ROTATING_KINDS and kind != "laser":
+            continue
+        cmd = [e for e in starts
+               if e["tool"] == num and not e["laser_mode"]]
+        # Changed in while the spindle was already turning: the
+        # attachment is rotating from the change on, even if no
+        # motion segment follows.
+        cmd += [e for e in changes
+                if e["tool"] == num and e["spindle_on"]
+                and not e["laser_mode"]]
+        tally = rotating_by_tool.get(num)
+        if not cmd and not tally:
+            continue
+        count = len(cmd) if cmd else tally[0]
+        line = cmd[0]["line"] if cmd else tally[1]
+        if kind in NON_ROTATING_KINDS:
+            res.add("FAIL", t("modal.nonrotating_spin", num=num,
+                              kind=kind, count=count), line)
+        else:
+            res.add("WARN", t("modal.laser_kind_no_mode", num=num,
+                              count=count), line)
+
+    # Laser-mode rules. In laser mode M3 S<0-1> is the power
+    # fraction and M5 is laser off.
+    power_bad = [(e["line"], e["rpm"]) for e in starts
+                 if e["laser_mode"] and e.get("rpm") is not None
+                 and e["rpm"] > 1.0 + EPS]
+    power_bad += [(e["line"], e["rpm"]) for e in events
+                  if e["kind"] == "s_word" and e["laser_mode"]
+                  and e["spindle_on"] and e["rpm"] > 1.0 + EPS]
+    if power_bad:
+        line, rpm = max(power_bad, key=lambda v: v[1])
+        res.add("WARN", t("modal.laser_power_range",
+                          rpm=f"{rpm:g}", count=len(power_bad)), line)
+    if rapid_on[0]:
+        res.add("WARN", t("modal.laser_rapid_on",
+                          count=rapid_on[0]), rapid_on[1])
+    laser_changes = [e for e in changes if e["laser_mode"]]
+    if laser_changes:
+        res.add("WARN", t("modal.laser_tool_change",
+                          count=len(laser_changes)),
+                laser_changes[0]["line"])
+
+    # Probe move with the spindle turning: the probe cycle is
+    # judged on state, independent of tool kind (on this machine
+    # family the setter probes the cutter tip itself, which must
+    # not be turning either).
+    if probe_spinning[0]:
+        res.add("WARN", t("modal.probe_spinning",
+                          count=probe_spinning[0]), probe_spinning[1])
+
+    # Cutting new material with the spindle off. Non-rotating
+    # kinds and the laser kind are exempt (they work unrotated);
+    # cutter and unknown kinds are judged.
+    cut_off = []
+    for s in new_material:
+        if s.spindle_on:
+            continue
+        kind, _ = _tool_kind(s.tool, opts)
+        if kind in NON_ROTATING_KINDS or kind == "laser":
+            continue
+        cut_off.append(s)
+    if cut_off:
+        res.add("WARN", t("modal.cut_spindle_off",
+                          count=len(cut_off)), cut_off[0].line)
+
+    # Tool change while the spindle is turning.
+    change_spinning = [e for e in changes
+                       if e["spindle_on"] and not e["laser_mode"]]
+    if change_spinning:
+        res.add("WARN", t("modal.tool_change_spinning",
+                          count=len(change_spinning)),
+                change_spinning[0]["line"])
+
+    # Program end with output still on. M2/M30 events are judged
+    # where they occur; the end-of-file state is judged when the
+    # file has no program-end word at all (judging both would
+    # double-report the same state).
+    end_events = [e for e in events if e["kind"] == "program_end"]
+    if end_events:
+        for e in end_events:
+            if e["laser_mode"] and e["spindle_on"]:
+                res.add("WARN", t("modal.laser_left_on"), e["line"])
+            elif e["spindle_on"]:
+                res.add("WARN", t("modal.spindle_left_on"), e["line"])
+    elif prog.end_spindle_on and prog.end_laser_mode:
+        res.add("WARN", t("modal.laser_left_on"))
+    elif prog.end_spindle_on:
+        res.add("WARN", t("modal.spindle_left_on"))
+    if prog.end_laser_mode:
+        res.add("WARN", t("modal.laser_mode_unclosed"))
+
+    # No tool declaration anywhere. A pre-installed tool is a
+    # legitimate workflow, but then nothing in the file states
+    # which tool the checks should assume -- identity-dependent
+    # checks degrade, and the report must say so instead of
+    # passing silently. A pure laser-mode file declares its
+    # attachment class by entering laser mode; a file that never
+    # rotates or cuts risks nothing either way. Both are INFO.
+    if not prog.saw_tool_declaration:
+        rotates = rotating_count > 0 or any(
+            not e["laser_mode"] for e in starts)
+        if rotates or new_material:
+            res.add(reg.no_tool_declaration_severity,
+                    t("modal.no_tool_decl"))
+        elif prog.laser_mode:
+            res.add("INFO", t("modal.no_tool_decl_laser"))
+        else:
+            res.add("INFO", t("modal.no_tool_decl_info"))
+
+
+def check_modal(prog: Program, reg: Registry,
+                opts: Options | None = None) -> CheckResult:
     res = CheckResult("modal", t("title.modal"))
     if prog.saw_g20:
         res.add("FAIL", t("modal.g20"))
@@ -472,15 +876,32 @@ def check_modal(prog: Program, reg: Registry) -> CheckResult:
         res.add("WARN", t("modal.no_mm"))
     if prog.laser_mode:
         res.add("INFO", t("modal.laser"))
-        return res
-    if prog.max_spindle and prog.max_spindle[0] > reg.spindle_rpm_max + EPS:
-        res.add("FAIL", t("modal.spindle",
-                          rpm=f"{prog.max_spindle[0]:.0f}",
-                          cap=f"{reg.spindle_rpm_max:.0f}"),
-                prog.max_spindle[1])
-    if prog.max_feed and prog.max_feed[0] > reg.feed_max + EPS:
-        res.add("FAIL", t("modal.feed", feed=f"{prog.max_feed[0]:.0f}",
-                          cap=f"{reg.feed_max:.0f}"), prog.max_feed[1])
+    if not prog.has_modal_stream:
+        # Synthesised project program: segments carry operation
+        # parameters, not programmed modal words. The speed caps
+        # still judge those parameters; the feed scan and the
+        # spindle-state checks have no modal stream to judge and
+        # skip loudly, never on synthesised state.
+        _check_speed_caps(prog, reg, res)
+        res.add("INFO", t("modal.feedscan_skip_project"))
+        res.add("INFO", t("modal.spindle_skip_project"))
+        if not prog.tools_used and not prog.tools and prog.segments:
+            # The operation declares no tool identity at all:
+            # the one no-declaration case a project file can
+            # genuinely have.
+            res.add(reg.no_tool_declaration_severity,
+                    t("modal.no_tool_decl_project"))
+    else:
+        _check_speed_caps(prog, reg, res)
+        plunges, new_material = _material_scan(prog)
+        _check_plunge_scan(prog, reg, res, plunges)
+        _check_probe_scan(prog, reg, res)
+        _check_spindle_state(prog, reg, opts, res, new_material)
+    if prog.tool_changes:
+        # Recorded only: tool-change macro semantics are not
+        # modelled, so the modal feed in effect at a change is
+        # reported as data, never as a finding.
+        res.data = {"tool_changes": prog.tool_changes}
     return res
 
 
@@ -1007,7 +1428,7 @@ def run_checks(prog: Program, reg: Registry, lib: Library | None,
         check_setter_zone(prog, reg, tools, opts),
         check_z_floor(prog, reg, opts),
         tool_result,
-        check_modal(prog, reg),
+        check_modal(prog, reg, opts),
         check_north_overhang(prog, reg, opts),
         check_gantry_fit(prog, reg, opts),
         check_zone_overlap(prog, reg, opts),

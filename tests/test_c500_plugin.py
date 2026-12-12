@@ -12,7 +12,8 @@ real job files. Pinned behaviours:
 - in-envelope motion passes the travel check, out-of-travel
   motion FAILs it (frame-verified synthetic header), while a
   headerless file gets the engine's honest WARN degradation;
-- spindle / feed above the published caps FAIL the modal check;
+- spindle / feed above the published caps WARN in the modal
+  check (data-tier severity: specification divergence, not FAIL);
 - unpublished data stays absent: no spindle-box dimensions, no
   gantry profile, no setter column -- the dependent checks SKIP,
   and the parked setter zone can never fire;
@@ -60,6 +61,7 @@ HEADER = (
 
 IN_BOX = HEADER + (
     "G90 G21\n"
+    "T3 M6\n"
     "G0 X10 Y10\n"
     "S12000 M3\n"
     "G0 Z5\n"
@@ -176,23 +178,23 @@ def test_headerless_out_of_travel_is_warn_not_fail(c500):
 
 # -------------------------------------------------------------- modal
 
-def test_spindle_above_published_max_fails(c500):
+def test_spindle_above_published_max_warns(c500):
     res = _run("G90 G21\nS19000 M3\nG1 X100 Y100 F1000\nM5\n",
                c500)
-    assert res["modal"].status == "FAIL"
+    assert res["modal"].status == "WARN"
 
 
 def test_spindle_at_published_max_passes(c500):
-    res = _run("G90 G21\nS18000 M3\nG1 X100 Y100 F1000\nM5\n",
+    res = _run("G90 G21\nT3 M6\nS18000 M3\nG1 X100 Y100 F1000\nM5\n",
                c500)
     assert res["modal"].status == "PASS"
 
 
-def test_feed_above_published_max_fails(c500):
+def test_feed_above_published_max_warns(c500):
     res = _run("G90 G21\nS12000 M3\nG1 X100 Y100 F6000\nM5\n",
                c500)
-    assert res["modal"].status == "FAIL"
-    res_ok = _run("G90 G21\nS12000 M3\nG1 X100 Y100 F2000\nM5\n",
+    assert res["modal"].status == "WARN"
+    res_ok = _run("G90 G21\nT3 M6\nS12000 M3\nG1 X100 Y100 F2000\nM5\n",
                   c500)
     assert res_ok["modal"].status == "PASS"
 
