@@ -193,6 +193,22 @@ section at the machine and re-check.
 `zone_half_size`、`column_radius`、`top_height`）、
 `defaults.setter_margin` / `--margin`。
 
+**已知缺口 / Known gap.** 对刀仪电线自底板下穿出、在北缘外
+固定后向上延伸，上升段位于底板北缘外数毫米处。超尺寸板
+北缘悬出会压上升段，找平刀盘扫北缘条带时也可能够到它。
+本检查只建模柱体，**不查电线上升段**；上升段位置可登记在
+unit 配置的 `setter_cable` 节（见 configuration.md），
+刀心禁区检查待实现。
+The tool-setter cable exits under the plate, is clipped
+outside the north edge, and rises a few millimetres beyond
+it. An oversize board overhanging north presses the rising
+segment, and a surfacing disc sweeping the north strip can
+reach it. This check models the column only and **does not
+check the cable rise**; the rise band can be recorded in the
+unit config's `setter_cable` section (see configuration.md),
+and a tool-centre exclusion check for it is still to be
+implemented.
+
 ---
 
 ## z-floor
@@ -293,7 +309,9 @@ spindle/feed caps and rotation state
 位制；下刀/探针进给是否被通用快速 F 污染；转速与进给是否
 超过按数据层级登记的上限；以及转动是否适当——非旋转附件
 不得被命令转动、切新料时主轴必须在转、探针移动时主轴必须
-停、激光模式（M321/M322）内 S 是 0–1 功率分数而非转速。
+停、激光模式（M321/M322）内 S 是 0–1 功率分数而非转速；
+以及行卫生——压缩后行长是否超过控制器播放队列的定长行缓
+冲、文件里是否混入控制台专属指令（$ 命令、实时字符）。
 The program's modal premises and spindle state: the unit
 system; whether plunge/probe feeds are contaminated by a
 generic fast F; whether spindle speed and feed exceed the
@@ -301,14 +319,19 @@ caps registered for their data tier; and whether rotation is
 appropriate — a non-rotating attachment must never be
 commanded to rotate, cutting new material requires the
 spindle turning, probe moves require it stopped, and inside
-laser mode (M321/M322) S is a 0–1 power fraction, not an rpm.
+laser mode (M321/M322) S is a 0–1 power fraction, not an rpm;
+and line hygiene — whether compacted lines fit the
+controller play queue's fixed line buffer, and whether
+console-only directives ($-commands, realtime characters)
+have leaked into the file.
 
 **何时触发 / When it fires.** G20 → 触发；既无 G21、文件头
 也没声明 mm → 警告。下刀切入新料的 F 远超该刀在文件内的
 自身下刀预设（接近/重入空走、抬刀、XY 移动不算）→ 警告；
 探针进给超上限 → 警告。转速/进给超厂商公布值、超固件钳制
 限（执行会被静默钳制、与文件意图分叉）或超单机自声明上限
-→ 警告并注明层级；逐轴分量仅在配置声明 `axis_feed_max`
+→ 警告并注明层级；配置未声明某上限（无已确认公布值）时
+明示该上限未知（INFO），不默认通过；逐轴分量仅在配置声明 `axis_feed_max`
 时查，未声明明示未查。声明为探针/笔/拖刀（补充文件
 `kind`）的刀在激光模式外转动 → 触发；激光刀未声明 M321
 就转动、激光 S 超出 0–1、激光开着快速移动、模式内换刀、
@@ -316,15 +339,21 @@ laser mode (M321/M322) S is a 0–1 power fraction, not an rpm.
 切新料时主轴停转、转动中换刀、结束时主轴未停 → 警告。
 全文件无刀具声明（无 T/M6）却转动或切削 → 警告（预装合
 法但身份不可验）；纯激光文件与不转动不切削的文件只记
-INFO。工程文件（.mks）无 M 码流：F 扫描与主轴/激光状态
-明示未查，工序未声明刀具身份时才报无声明。
+INFO。压缩后（去注释与空白）行长超配置声明的
+`line_length_max` → 警告（超长行会被静默截断或供数时停
+job，执行与文件分叉）；未声明该上限明示未查。文件内出现
+$ 命令或实时字符（?、!、~ 等）→ 警告。工程文件（.mks）
+无 M 码流：F 扫描、主轴/激光状态与行卫生明示未查，工序
+未声明刀具身份时才报无声明。
 G20 fires; neither G21 nor an mm header warns. A plunge into
 new material far above the tool's own in-file plunge preset
 (approach/re-entry air moves, retracts and XY moves do not
 count) warns; probe feed above the ceiling warns. Speed/feed
 over the vendor-published cap, over the firmware clamp
 (execution is silently clamped and diverges from the file),
-or over a user-declared cap warns, citing the tier; per-axis
+or over a user-declared cap warns, citing the tier; a cap
+the config does not declare (no confirmed published figure)
+is stated as unknown (INFO), never silently passed; per-axis
 components are checked only when `axis_feed_max` is
 declared, otherwise the skip is stated. A tool declared
 probe/pen/drag_knife (supplement `kind`) rotating outside
@@ -339,7 +368,13 @@ legitimate but unverifiable); pure laser files and files that
 never rotate or cut are INFO only. Project files (.mks) have
 no M-code stream: the feed scan and spindle/laser state are
 stated as not checked, and no-declaration fires only when an
-operation declares no tool identity.
+operation declares no tool identity. A compacted line
+(comments/whitespace stripped) over the config-declared
+`line_length_max` warns (over-long lines are silently
+truncated, or the job stops when one is fed — execution
+diverges from the file); without a declared ceiling the
+skip is stated. $-commands or realtime characters (?, !, ~)
+inside the file warn.
 
 **严重度 / Severity.** G20、非旋转附件转动 = FAIL；其余上
 述触发 = WARN（超限是规格分叉，不是碰撞）；无刀具声明可
@@ -357,7 +392,8 @@ items are stated as INFO, never silent.
 登记册上限让报告变绿。下刀 F 污染回 CAM 查下刀预设是否被
 通用值覆盖。附件转动先停：确认文件声明的刀与实装附件一
 致、激光作业带 M321。无声明警告可在文件里加一条哪怕冗余
-的换刀指令作双重确认，或在配置里降级。
+的换刀指令作双重确认，或在配置里降级。超长行在后处理或手工拆行；控制台指令从
+程序里删掉——它们属于控制台。
 Over-cap values usually come from another machine or preset
 set: fix the preset in Studio and re-export; do not raise
 registry caps to green a report. For plunge-F contamination,
@@ -366,11 +402,14 @@ value. For a rotating attachment, stop and confirm the
 declared tool matches what is mounted, and that laser work
 carries M321. The no-declaration warning can be answered by
 adding even a redundant tool-change command as a
-double-check, or downgraded in config.
+double-check, or downgraded in config. Split over-long
+lines in the post-processor or by hand; remove console
+directives from the program — they belong on the console.
 
 相关配置 / Related config: `limits.spindle_rpm_max`、
 `limits.feed_max`、`limits.*_published`、
 `limits.feed_firmware_clamp`、`limits.axis_feed_max`、
+`limits.line_length_max`、
 `defaults.plunge_feed_ratio`、`defaults.probe_feed_warn`、
 `defaults.no_tool_declaration_severity`、补充文件 `kind`。
 

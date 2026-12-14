@@ -191,7 +191,8 @@ def test_json_report_carries_identity(capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["machine_identity"] == {
         "brand": "Makera", "model": "Z1", "variant": "Pro",
-        "unit": None, "parameter_source": "measured"}
+        "unit": None, "parameter_source": "measured",
+        "vendor_url": None}
     checks = {c["id"]: c for c in payload["checks"]}
     assert "machine-identity" in checks
 

@@ -500,10 +500,16 @@ def _check_speed_caps(prog: Program, reg: Registry,
     if prog.max_spindle:
         rpm, line = prog.max_spindle
         pub = reg.spindle_rpm_published
-        if pub is not None and rpm > pub + EPS:
+        if reg.spindle_rpm_max is None and pub is None:
+            # No confirmed cap declared: say so out loud instead
+            # of silently passing the programmed speed.
+            res.add("INFO", t("modal.spindle_cap_unknown",
+                              rpm=f"{rpm:.0f}"), line)
+        elif pub is not None and rpm > pub + EPS:
             res.add("WARN", t("modal.spindle_published",
                               rpm=f"{rpm:.0f}", cap=f"{pub:.0f}"), line)
-        elif rpm > reg.spindle_rpm_max + EPS:
+        elif reg.spindle_rpm_max is not None and \
+                rpm > reg.spindle_rpm_max + EPS:
             key = "modal.spindle_cap" if pub is not None \
                 else "modal.spindle"
             res.add("WARN", t(key, rpm=f"{rpm:.0f}",
@@ -513,7 +519,10 @@ def _check_speed_caps(prog: Program, reg: Registry,
         feed, line = motion
         clamp = reg.feed_firmware_clamp
         pub = reg.feed_max_published
-        if clamp is not None and feed > clamp + EPS:
+        if reg.feed_max is None and pub is None and clamp is None:
+            res.add("INFO", t("modal.feed_cap_unknown",
+                              feed=f"{feed:.0f}"), line)
+        elif clamp is not None and feed > clamp + EPS:
             res.add("WARN", t("modal.feed_clamp",
                               feed=f"{feed:.0f}",
                               clamp=f"{clamp:.0f}"), line)
@@ -521,7 +530,7 @@ def _check_speed_caps(prog: Program, reg: Registry,
             res.add("WARN", t("modal.feed_published",
                               feed=f"{feed:.0f}", cap=f"{pub:.0f}"),
                     line)
-        elif feed > reg.feed_max + EPS:
+        elif reg.feed_max is not None and feed > reg.feed_max + EPS:
             key = "modal.feed_cap" if pub is not None else "modal.feed"
             res.add("WARN", t(key, feed=f"{feed:.0f}",
                               cap=f"{reg.feed_max:.0f}"), line)
@@ -867,6 +876,49 @@ def _check_spindle_state(prog: Program, reg: Registry,
             res.add("INFO", t("modal.no_tool_decl_info"))
 
 
+def _check_line_hygiene(prog: Program, reg: Registry,
+                        res: CheckResult) -> None:
+    """Line-length ceiling and console-only directives.
+
+    The controller's play queue holds a fixed-size line buffer:
+    a compacted line (comments/whitespace stripped) longer than
+    the declared ceiling is silently truncated on the
+    controller, or the mainboard stops the job when feeding it
+    -- either way execution diverges from the file, so this is
+    a strong WARN at the firmware-extracted tier. The ceiling
+    is config-declared (private/unit layer); without a
+    declaration the check skips loudly rather than guessing a
+    number. Console-only directives ($-commands, realtime
+    characters) need no machine data to judge: a played file
+    should not contain them, and the controller runs played
+    lines through the console path, so their in-file behaviour
+    is undefined at best."""
+    if prog.compact_line_lengths:
+        limit = reg.line_length_max
+        if limit is None:
+            res.add("INFO", t("modal.line_length_skip"))
+        else:
+            over = [(ln, n) for ln, n in prog.compact_line_lengths
+                    if n > limit]
+            if over:
+                worst_line, worst_len = max(over,
+                                            key=lambda e: e[1])
+                res.add("WARN",
+                        t("modal.line_too_long", count=len(over),
+                          length=worst_len, limit=limit),
+                        worst_line)
+    if prog.console_directives:
+        labels: list[str] = []
+        for _ln, label in prog.console_directives:
+            if label not in labels:
+                labels.append(label)
+        res.add("WARN",
+                t("modal.console_directive",
+                  count=len(prog.console_directives),
+                  directives=", ".join(labels[:5])),
+                prog.console_directives[0][0])
+
+
 def check_modal(prog: Program, reg: Registry,
                 opts: Options | None = None) -> CheckResult:
     res = CheckResult("modal", t("title.modal"))
@@ -885,6 +937,7 @@ def check_modal(prog: Program, reg: Registry,
         _check_speed_caps(prog, reg, res)
         res.add("INFO", t("modal.feedscan_skip_project"))
         res.add("INFO", t("modal.spindle_skip_project"))
+        res.add("INFO", t("modal.line_skip_project"))
         if not prog.tools_used and not prog.tools and prog.segments:
             # The operation declares no tool identity at all:
             # the one no-declaration case a project file can
@@ -893,6 +946,7 @@ def check_modal(prog: Program, reg: Registry,
                     t("modal.no_tool_decl_project"))
     else:
         _check_speed_caps(prog, reg, res)
+        _check_line_hygiene(prog, reg, res)
         plunges, new_material = _material_scan(prog)
         _check_plunge_scan(prog, reg, res, plunges)
         _check_probe_scan(prog, reg, res)

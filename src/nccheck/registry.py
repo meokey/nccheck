@@ -77,6 +77,10 @@ class MachineIdentity:
     variant: str | None = None
     unit: str | None = None
     parameter_source: str | None = None
+    # Vendor's official website (model layer): a courtesy link so
+    # users can reach the source of the published values. Listing
+    # a vendor here is thanks, not endorsement (see --list-supported).
+    vendor_url: str | None = None
 
     @property
     def known(self) -> bool:
@@ -89,7 +93,8 @@ class MachineIdentity:
     def as_dict(self) -> dict:
         return {"brand": self.brand, "model": self.model,
                 "variant": self.variant, "unit": self.unit,
-                "parameter_source": self.parameter_source}
+                "parameter_source": self.parameter_source,
+                "vendor_url": self.vendor_url}
 
 
 def _clean_text(value) -> str | None:
@@ -107,7 +112,8 @@ def identity_from_block(block: dict | None) -> MachineIdentity:
         model=_clean_text(block.get("model")),
         variant=_clean_text(block.get("variant")),
         unit=_clean_text(block.get("unit")),
-        parameter_source=_clean_text(block.get("parameter_source")))
+        parameter_source=_clean_text(block.get("parameter_source")),
+        vendor_url=_clean_text(block.get("vendor_url")))
 
 
 @dataclass
@@ -186,13 +192,19 @@ class Registry:
     setter_top_height: float
     g54_offset: tuple[float, float]  # plate = machine + offset (X, Y)
     plate_top_machine_z: float
-    spindle_rpm_max: float
-    feed_max: float
     skin_allowance: float
     setter_margin: float
     diameter_tolerance: float
     north_warn_band: float
     stock_thickness_tolerance: float
+    # Effective speed caps ("limits" keys spindle_rpm_max /
+    # feed_max, falling back to the *_published figures). Either
+    # may be None: a model whose vendor publishes no confirmed cap
+    # declares none, and the modal check then reports the cap as
+    # unknown (loud INFO skip) instead of inventing a number or
+    # crashing the load. A unit layer may declare its own cap.
+    spindle_rpm_max: float | None = None
+    feed_max: float | None = None
     # Speed-limit data tiers (optional "limits" keys). The published
     # figures are the vendor's stated caps (model layer); the plain
     # *_max values are the effective caps for this registry, which a
@@ -208,6 +220,13 @@ class Registry:
     feed_max_published: float | None = None
     feed_firmware_clamp: float | None = None
     axis_feed_max: dict[str, float] | None = None
+    # Compacted line-length ceiling in bytes ("limits" key
+    # line_length_max): the controller's play queue holds a
+    # fixed-size line buffer (firmware-extracted, private-layer
+    # value), so a longer compacted line is silently truncated
+    # on the controller or stops the job at the mainboard.
+    # Absent means the line-length check does not run.
+    line_length_max: int | None = None
     # Feed-scan policy thresholds ("defaults" keys): checker policy,
     # not machine data. plunge_feed_ratio is how far above a tool's
     # own in-file plunge preset a material plunge's feed must be
@@ -299,7 +318,28 @@ class Registry:
         nw = data["north_wall"]
         st = data["setter"]
         fr = data["frames"]
-        lim = data["limits"]
+        lim = data.get("limits", {})
+        if not isinstance(lim, dict):
+            raise ValueError(
+                "limits section must be a JSON object of cap "
+                "values (spindle_rpm_max / feed_max and their "
+                "*_published forms); omit a cap the vendor does "
+                "not publish instead of guessing one")
+
+        def _cap(*keys: str) -> float | None:
+            """First declared cap among keys; None when the config
+            declares none (unknown cap, reported as such by the
+            modal check). A declared non-numeric value is a clear
+            load error naming the key, never a bare KeyError."""
+            for key in keys:
+                if key in lim and lim[key] is not None:
+                    try:
+                        return float(lim[key])
+                    except (TypeError, ValueError):
+                        raise ValueError(
+                            f"limits.{key} must be a number, got "
+                            f"{lim[key]!r}") from None
+            return None
         gp = data.get("gantry_profile", {})
         sb = data.get("spindle_box", {})
         gs = data.get("gantry_station", {})
@@ -321,22 +361,17 @@ class Registry:
             g54_offset=tuple(
                 float(v) for v in fr["g54_offset_plate_minus_machine"]),
             plate_top_machine_z=float(fr["plate_top_machine_z"]),
-            spindle_rpm_max=float(
-                lim["spindle_rpm_max"] if "spindle_rpm_max" in lim
-                else lim["spindle_rpm_max_published"]),
-            feed_max=float(
-                lim["feed_max"] if "feed_max" in lim
-                else lim["feed_max_published"]),
-            spindle_rpm_published=float(
-                lim["spindle_rpm_max_published"])
-            if "spindle_rpm_max_published" in lim else None,
-            feed_max_published=float(lim["feed_max_published"])
-            if "feed_max_published" in lim else None,
-            feed_firmware_clamp=float(lim["feed_firmware_clamp"])
-            if "feed_firmware_clamp" in lim else None,
+            spindle_rpm_max=_cap("spindle_rpm_max",
+                                 "spindle_rpm_max_published"),
+            feed_max=_cap("feed_max", "feed_max_published"),
+            spindle_rpm_published=_cap("spindle_rpm_max_published"),
+            feed_max_published=_cap("feed_max_published"),
+            feed_firmware_clamp=_cap("feed_firmware_clamp"),
             axis_feed_max={str(k).lower(): float(v)
                            for k, v in lim["axis_feed_max"].items()}
             if isinstance(lim.get("axis_feed_max"), dict) else None,
+            line_length_max=int(lim["line_length_max"])
+            if "line_length_max" in lim else None,
             plunge_feed_ratio=float(d.get("plunge_feed_ratio", 2.0)),
             plunge_feed_warn=float(d["plunge_feed_warn"])
             if "plunge_feed_warn" in d else None,

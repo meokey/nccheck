@@ -94,6 +94,9 @@ nccheck project.mks --place-x 0 --place-y 0
 
 # 审计一份汇编运行日志 / audit a compiled run log
 nccheck audit runlog.md
+
+# 按厂商列出支持的机型与厂商网址 / list supported models by vendor
+nccheck --list-supported
 ```
 
 缺省机器按「文件自报机型 → 唯一单机插件 → 出厂兜底」解析；
@@ -172,6 +175,26 @@ verdict: PASS
    [配置文档](docs/configuration.md)。
    Details, selection order and three worked examples:
    [configuration doc](docs/configuration.md).
+
+## 支持的机型 / Supported models
+
+出厂真实机型层如下（`nccheck --list-supported` 同一份列表；
+由插件 metadata 生成，勿手改标记区内内容）。
+
+The shipped real model layers are listed below (the same list
+`nccheck --list-supported` prints; generated from plugin
+metadata -- do not hand-edit inside the markers).
+
+<!-- BEGIN GENERATED supported-models -->
+- **Makera** — <https://www.makera.com/>
+  - Makera Z1 Pro (`--machine makera-z1pro`)
+- **NestWorks** — <https://shop.nestworks.ai/>
+  - NestWorks C500 (`--machine nestworks-c500`)
+- **ToolDance** — <https://tooldance.ai/>
+  - ToolDance X1 (`--machine tooldance-x1`)
+
+> Vendor links are listed with thanks for the published data this checker relies on; listing is not an endorsement by, or a partnership with, any vendor. 厂商链接是为致谢其公布数据而列；列出不等于厂商背书，也不构成合作关系。
+<!-- END GENERATED supported-models -->
 
 ## 查不了什么 / What nccheck cannot check
 

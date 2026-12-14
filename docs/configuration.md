@@ -31,18 +31,18 @@ vendor-published values         your unit's measured overrides
 ```
 
 - **机型插件**：一个机型一份，带该机型的身份块（品牌/型
-  号/变体）与全套参数——厂商公布值与名义兜底值。出厂三
-  份：`makera-z1pro` 与 `nestworks-c500`（真实机型层）与
-  `example-z1`（虚构示例，数值全是占位）。
+  号/变体）与全套参数——厂商公布值与名义兜底值。出厂四
+  份：`makera-z1pro`、`nestworks-c500` 与 `tooldance-x1`
+  （真实机型层）与 `example-z1`（虚构示例，数值全是占位）。
   `nestworks-c500` 只带厂商公布的行程与限值；该机型未公
   布对刀仪位置，相应的禁区检查在这一层不启用（见插件文
   件内的说明）。
   A **model plugin** carries one model's identity block
   (brand / model / variant) and its full parameter set —
-  vendor-published and nominal fallback values. Three
-  ship: `makera-z1pro` and `nestworks-c500` (real model
-  layers) and `example-z1` (a fictional example; every
-  number is a placeholder). `nestworks-c500` carries the
+  vendor-published and nominal fallback values. Four
+  ship: `makera-z1pro`, `nestworks-c500` and `tooldance-x1`
+  (real model layers) and `example-z1` (a fictional example;
+  every number is a placeholder). `nestworks-c500` carries the
   vendor-published envelope and limits only; the vendor
   does not publish the tool-setter position, so the
   setter-zone checks stay disabled at that layer (see the
@@ -71,6 +71,26 @@ The units directory can be pointed elsewhere with
 `--units-dir <dir>` or the `NCCHECK_UNITS_DIR` environment
 variable; when given, it **replaces** the shipped
 `config/units`.
+
+### 支持的机型 / Supported models
+
+出厂真实机型层如下（`nccheck --list-supported` 同一份列表；
+由插件 metadata 生成，勿手改标记区内内容）。
+
+The shipped real model layers are listed below (the same list
+`nccheck --list-supported` prints; generated from plugin
+metadata -- do not hand-edit inside the markers).
+
+<!-- BEGIN GENERATED supported-models -->
+- **Makera** — <https://www.makera.com/>
+  - Makera Z1 Pro (`--machine makera-z1pro`)
+- **NestWorks** — <https://shop.nestworks.ai/>
+  - NestWorks C500 (`--machine nestworks-c500`)
+- **ToolDance** — <https://tooldance.ai/>
+  - ToolDance X1 (`--machine tooldance-x1`)
+
+> Vendor links are listed with thanks for the published data this checker relies on; listing is not an endorsement by, or a partnership with, any vendor. 厂商链接是为致谢其公布数据而列；列出不等于厂商背书，也不构成合作关系。
+<!-- END GENERATED supported-models -->
 
 ## 选择规则 / Selection rules
 
@@ -303,6 +323,7 @@ whole point of the layering. Section by section:
 | `frames` | G54 绑定与底板顶面 Z / the G54 binding and the plate-top Z | 在机器上归零后读 `$#` 报的 G54（板架 = 机器 + 偏移）；底板顶面 Z 为测高基准面在机器坐标的值 / read the G54 the machine reports after homing (plate = machine + offset); the plate-top Z is the probed datum plane in machine coordinates |
 | `reachable_box_plate` | 刀心在板架里实际能到的 X/Y 极值 / the tool centre's actual reachable extremes in the plate frame | 逐轴慢送到软限位/实测止点，把机器坐标极值按 G54 折算到板架 / jog each axis to its soft limit or measured stop and convert the machine-frame extremes through the G54 |
 | `setter` | 对刀仪柱心（板架）、柱半径、顶面高 / the setter column centre (plate frame), radius, top height | 探针/寻边器测柱心，卡尺测柱径，顶面高以底板顶面为基准测 / probe the column centre, caliper the column diameter, measure the top height from the plate top |
+| `setter_cable` | 对刀仪电线上升段位置（板架 X 带 / Y 近似）与线径 / the tool-setter cable's rise position (plate-frame X band, approximate Y) and diameter | 电线自底板下穿出、在北缘外固定夹后向上延伸；量上升段相对底板北缘的 X 带与 Y 位置。超尺寸板北缘悬出会压上升段，让位须避开；检查器暂未读此节（已知缺口） / the cable exits under the plate, is clipped outside the north edge, then rises; measure the rise band against the plate north edge. An oversize board overhanging north presses the rising segment, so reliefs must clear it; no check reads this section yet (known gap) |
 | `north_wall` | 北墙限 D 与电线带 / the north-wall limit D and the wire band | 坯料北缘悬出与行程的几何实测：北端在不撞机壳内壁/电线的前提下能送到的位置 / a geometric measurement of blank overhang vs travel: how far north the bed can go before the housing's inner wall / wiring is reached |
 | `gantry_profile` | 龙门开口净宽随高度的剖面 / the gantry opening's clear width by height | 在若干高度上实测开口东西净宽与中心轴，逐点登记 `(z, width)` / measure the clear width and centre axis at several heights and register `(z, width)` points |
 | `spindle_box` / `gantry_station` | 主轴总成足迹/高度与工位几何 / the spindle assembly's footprint/height and the station geometry | 卡尺测总成外形；工位几何（轴线相对横梁南面的距离）按装配关系实测 / caliper the assembly; measure the station geometry (axis to the beam's south face) from the assembly |
@@ -398,13 +419,14 @@ all; a unit plugin overrides as needed):
 
 | 节 / Section | 内容 / Contents |
 |---|---|
-| `machine` | 身份块：`brand` / `model` / `variant` / `unit` / `parameter_source` / the identity block |
+| `machine` | 身份块：`brand` / `model` / `variant` / `unit` / `parameter_source` / `vendor_url`（厂商官网，致谢链接）/ the identity block (vendor_url: vendor website, a thanks link) |
 | `machine_name` | 自由文本显示名（仅显示用，身份永不从此反推） / free-text display name (display only; identity is never derived from it) |
 | `reachable_box_plate` | `x` / `y`：刀心可达盒（板架） / the tool-centre reachable box, plate frame |
 | `frames` | `g54_offset_plate_minus_machine`、`plate_top_machine_z` / the G54 offset and plate-top Z |
 | `setter` | `centre`、`zone_half_size`（避让区由此派生）、`column_radius`、`top_height` / centre, zone half-size (the zone is derived from these), column radius, top height |
+| `setter_cable` | `diameter`、`rise_x_range`、`rise_y_approx`（私有实测，暂无检查读取） / cable diameter and rise band (private measured data, no check reads it yet) |
 | `north_wall` | `D`、`wire_band{x_min, D}` / the wall limit and the stricter wire band |
-| `limits` | `spindle_rpm_max`、`feed_max`（适配上限）、`*_published`（厂商公布值）、`feed_firmware_clamp`（固件钳制限，私有层）、`axis_feed_max`（逐轴上限，声明才查） / adapted caps, vendor-published caps, firmware clamp (private layer), per-axis caps (checked only when declared) |
+| `limits` | `spindle_rpm_max`、`feed_max`（适配上限）、`*_published`（厂商公布值）、`feed_firmware_clamp`（固件钳制限，私有层）、`axis_feed_max`（逐轴上限，声明才查） / adapted caps, vendor-published caps, firmware clamp (private layer), per-axis caps (checked only when declared); a cap with no confirmed published figure is omitted and reported unknown, never guessed |
 | `defaults` | 策略缺省：`skin_allowance`(0.3)、`setter_margin`(0)、`diameter_tolerance`(0.02)、`north_warn_band`(5)、`stock_thickness_tolerance`(0.05)、`gantry_margin`(0)、`plunge_feed_ratio`、`probe_feed_warn`、`no_tool_declaration_severity` / policy defaults |
 | `gantry_profile` | `points_z_width`、`axis_centre_x`、`east_warn_line_x`（策略输入） / profile points, centre axis, the east warning line (a policy input) |
 | `gantry_station` | `axis_south_of_beam_face`、`beam_band_depth` / station geometry for the spindle-box determination |

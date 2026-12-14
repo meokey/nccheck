@@ -97,6 +97,15 @@ def test_shipped_unit_resolves_equal_to_legacy_private():
     for f in dataclasses.fields(Registry):
         if f.name in ("plugin_chain", "source_path"):
             continue
+        if f.name == "identity":
+            # vendor_url is model-layer courtesy data the legacy
+            # private registry predates; every other identity
+            # field must match exactly.
+            a, b = reg.identity.as_dict(), old.identity.as_dict()
+            assert a.pop("vendor_url")
+            b.pop("vendor_url")
+            assert a == b
+            continue
         assert getattr(reg, f.name) == getattr(old, f.name), f.name
     # The TL0 anchor survives the plugin merge intact (values are
     # read from the private registry, never spelled out here).
