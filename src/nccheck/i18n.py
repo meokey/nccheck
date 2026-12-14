@@ -162,6 +162,14 @@ _EN = {
     "modal.axis_skip":
         "per-axis feed limits are not declared in the config; "
         "per-axis feed components were not checked",
+    "modal.spindle_cap_unknown":
+        "no confirmed spindle speed cap is declared for this "
+        "machine; programmed {rpm} RPM was not checked against "
+        "a cap (unknown, not passed)",
+    "modal.feed_cap_unknown":
+        "no confirmed feed cap is declared for this machine; "
+        "programmed feed {feed} mm/min was not checked against "
+        "a cap (unknown, not passed)",
     "modal.plunge_contamination":
         "tool {tool}: {count} plunge move(s) into material at up to "
         "F{feed}, far above this tool's own plunge preset F{preset} "
@@ -236,6 +244,24 @@ _EN = {
     "modal.no_tool_decl_project":
         "project operation declares no tool identity; which tool "
         "the checks should assume is unverifiable",
+    "modal.line_too_long":
+        "{count} line(s) exceed the controller's line-length "
+        "ceiling (longest {length} bytes compacted, ceiling "
+        "{limit}): the play queue's fixed line buffer silently "
+        "truncates over-long lines, or the mainboard stops the "
+        "job feeding one -- execution will not match this file",
+    "modal.line_length_skip":
+        "no line-length ceiling declared in the config; "
+        "compacted line lengths were not checked",
+    "modal.line_skip_project":
+        "project-file input: no programmed text lines, so "
+        "line-length and console-directive checks were skipped",
+    "modal.console_directive":
+        "{count} console-only directive(s) in the file "
+        "({directives}): $-commands and realtime characters "
+        "belong on the console, not in a played program; the "
+        "controller runs played lines through the console path, "
+        "so their behaviour mid-job is undefined",
     # ---- north overhang ----------------------------------------------
     "north.no_blank":
         "no blank placement given (--blank-north or --blank-polygon); "
@@ -410,6 +436,14 @@ _EN = {
         "when present)",
     "cli.help.lang":
         "output language: en or zh (default: NCCHECK_LANG, else en)",
+    "cli.help.list_supported":
+        "list supported machine models by vendor (with vendor "
+        "websites) and exit; no file is checked",
+    "supported.title": "Supported machine models",
+    "supported.disclaimer":
+        "Vendor links are listed with thanks for the published "
+        "data this checker relies on; listing is not an "
+        "endorsement by, or a partnership with, any vendor.",
     "cli.help.place_x":
         "project files (.mks/.prj): plate-frame X of the stock's "
         "lower-left corner; enables the plate-frame checks (with "
@@ -702,6 +736,12 @@ _ZH = {
         "{cap} mm/min",
     "modal.axis_skip":
         "配置未声明逐轴进给上限；逐轴进给分量未查",
+    "modal.spindle_cap_unknown":
+        "本机未声明已确认的主轴转速上限；编程 {rpm} RPM 未对"
+        "上限检查（未知，不是通过）",
+    "modal.feed_cap_unknown":
+        "本机未声明已确认的进给上限；编程进给 {feed} mm/min "
+        "未对上限检查（未知，不是通过）",
     "modal.plunge_contamination":
         "刀 {tool}：{count} 段下刀进料速度高达 F{feed}，远高于"
         "本文件内该刀自身的下刀预设 F{preset}；疑似模态 F 污染"
@@ -764,6 +804,19 @@ _ZH = {
         "记录",
     "modal.no_tool_decl_project":
         "工程工序未声明刀具身份；检查应假设哪把刀不可验",
+    "modal.line_too_long":
+        "{count} 行超过控制器的行长上限（压缩后最长 {length} "
+        "字节，上限 {limit}）：播放队列的定长行缓冲会静默截断"
+        "超长行，或主板供数时直接停 job——执行结果将与本文件"
+        "不一致",
+    "modal.line_length_skip":
+        "config 未声明行长上限；压缩后行长未检查",
+    "modal.line_skip_project":
+        "工程文件输入：无程序文本行，行长与控制台指令检查跳过",
+    "modal.console_directive":
+        "文件中含 {count} 条控制台专属指令（{directives}）："
+        "$ 命令与实时字符属于控制台、不属于播放程序；控制器"
+        "经控制台路径执行播放行，其在 job 中途的行为未定义",
     # ---- north overhang ----------------------------------------------
     "north.no_blank": "未给出坯料摆放（--blank-north 或 --blank-polygon）；北悬出检查跳过",
     "north.no_motion": "文件中无运动；工件在台面上的位置未知",
@@ -875,6 +928,12 @@ _ZH = {
         "公式 stickout 层用的每刀总长附表 JSON（默认：登记册 config 旁的 "
         "tool-oal.private.json，如存在）",
     "cli.help.lang": "输出语言：en 或 zh（默认：NCCHECK_LANG，否则 en）",
+    "cli.help.list_supported":
+        "按厂商列出支持的机型（含厂商网址）后退出；不检查文件",
+    "supported.title": "支持的机型",
+    "supported.disclaimer":
+        "厂商链接是为致谢其公布数据而列；列出不等于厂商背书，"
+        "也不构成合作关系。",
     "cli.help.place_x":
         "工程文件（.mks/.prj）：坯料左下角的板架坐标 X；给出后启用板架系检查（须与 --place-y 同给）",
     "cli.help.place_y":

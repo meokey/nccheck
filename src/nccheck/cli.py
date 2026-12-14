@@ -13,6 +13,7 @@ Usage:
     nccheck audit RUNLOG.md [--machine PLUGIN] [--units-dir DIR]
             [--config REGISTRY.json] [--tl0-out EVIDENCE.json]
             [--lang en|zh] [--format text|json]
+    nccheck --list-supported [--lang en|zh] [--format text|json]
 
 --machine names a machine plugin (a plugin id, a plugin file, or
 a plain registry JSON); --config is its legacy alias. With no
@@ -461,10 +462,39 @@ def _run_audit_cli(argv: list[str]) -> int:
     return 1 if report.failed else 0
 
 
+def _run_list_supported(argv: list[str]) -> int:
+    """`nccheck --list-supported`: shipped model plugins grouped
+    by vendor, with vendor websites and the thanks-not-endorsement
+    disclaimer. No file is checked."""
+    from .supported import list_supported, render_text
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--lang", default=None)
+    pre.add_argument("--format", choices=("text", "json"),
+                     default="text")
+    pre_args, _ = pre.parse_known_args(argv)
+    set_locale(resolve_locale(pre_args.lang))
+    entries = list_supported()
+    if pre_args.format == "json":
+        payload = {
+            "supported": [
+                {"plugin_id": e.plugin_id, "brand": e.brand,
+                 "model": e.model_label,
+                 "vendor_url": e.vendor_url}
+                for e in entries],
+            "disclaimer": t("supported.disclaimer"),
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(render_text(entries))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # The 'audit' subcommand is routed before the file-check parser:
     # its first positional token decides.
     raw = list(argv) if argv is not None else sys.argv[1:]
+    if "--list-supported" in raw:
+        return _run_list_supported(raw)
     first = _first_positional(raw)
     if first is not None and first[1] == "audit":
         idx = first[0]
@@ -516,6 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--place-y", type=float, default=None,
                     help=t("cli.help.place_y"))
     ap.add_argument("--format", choices=("text", "json"), default="text")
+    ap.add_argument("--list-supported", action="store_true",
+                    help=t("cli.help.list_supported"))
     args = ap.parse_args(argv)
 
     is_project = Path(args.file).suffix.lower() in (".mks", ".prj")

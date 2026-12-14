@@ -26,6 +26,19 @@ reads:
 | `STOCK` | `length`、`width`、`height` | 坯厚来源之一 / one stock-thickness source |
 | `MATERIAL` | `name1` / `name3` | 按名查库材料规格（坯厚兜底） / material-spec lookup for stock thickness |
 | `UNIT` | `value` | modal 的单位声明 / the modal unit declaration |
+| `MAXFEEDRATE` | `value` | 文件自声明进给上限，记录为 hint、不参与判定（语义未证：可能只是 CAM 库机型值的回声）/ the file's declared feed ceiling, recorded as a hint only and not judged (meaning unproven: it may merely echo the CAM library's per-model value) |
+
+表头里检查器不解释的块（新版本 Studio 新增的块、或本表
+未列的块）原样记录、不赋语义、不报错——未知字段永远容
+忍，绝不因表头变宽而误判正文。文件尾的缩略图块
+`;(thumbnail_image_begin/end)` 内容跳过不解析。
+
+Header blocks the checker does not interpret (blocks added by
+newer Studio versions, or any block not listed above) are
+recorded verbatim, given no semantics, and never error:
+unknown header content is always tolerated and can never
+distort judgement of the program body. The trailing thumbnail
+block `;(thumbnail_image_begin/end)` is skipped unparsed.
 
 没有表头的手写文件（探测、激光等）照样能查，但坐标系无法
 确认：几何结论按未证实坐标系降级（如 travel-box 的出盒由

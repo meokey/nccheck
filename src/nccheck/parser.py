@@ -24,7 +24,44 @@ from dataclasses import dataclass, field
 from .i18n import t
 
 WORD_RE = re.compile(r"([A-Za-z])([+-]?(?:\d+(?:\.\d*)?|\.\d+))")
-PAREN_RE = re.compile(r"\([^)]*\)")
+MESSAGE_RE = re.compile(r"(?<![A-Za-z])M11[78](?![\d.])",
+                        re.IGNORECASE)
+
+# Realtime console characters: status query, feed hold, resume,
+# and the ^X reset / ^Y brake / ^Z keepalive control bytes.
+_REALTIME_LABELS = {"?": "?", "!": "!", "~": "~",
+                    "\x18": "^X", "\x19": "^Y", "\x1a": "^Z"}
+
+
+def _strip_paren_comments(raw: str) -> str:
+    """Remove (...) comments, nesting-aware: hand-written files
+    do nest parentheses inside a comment, and a flat regex
+    would leave the tail of such a comment to be parsed as
+    code. An unclosed '(' comments out the rest of the line."""
+    out: list[str] = []
+    depth = 0
+    for ch in raw:
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif not depth:
+            out.append(ch)
+    return "".join(out)
+
+
+def _console_directive_label(code: str) -> str | None:
+    """Label if a comment-stripped code line is a console-only
+    directive ($-command or realtime character), else None."""
+    if code.startswith("$"):
+        token = code.split(None, 1)[0]
+        return token[:8]
+    if code in _REALTIME_LABELS:
+        return _REALTIME_LABELS[code]
+    for ch, label in _REALTIME_LABELS.items():
+        if ch in ("\x18", "\x19", "\x1a") and ch in code:
+            return label
+    return None
 
 ARC_STEP_MM = 1.0
 ARC_STEP_RAD = math.radians(5.0)
@@ -170,7 +207,7 @@ def scan_declared_machine(text: str) -> DeclaredMachine | None:
     prog = Program()
     for raw in text.splitlines():
         stripped = raw.strip()
-        if stripped.startswith(";@MKR|"):
+        if _is_header_line(stripped):
             _parse_header_line(stripped, prog)
     return prog.machine
 
@@ -224,6 +261,22 @@ class Program:
     material_name: str | None = None
     unit_header: str | None = None
     has_header: bool = False
+    # MAXFEEDRATE header value: the file's own declared feed
+    # ceiling, recorded as a hint only. Its exact meaning (a
+    # file-level cap vs an echo of the CAM library's per-model
+    # value) is not established, so no check consumes it yet;
+    # the published/configured ceilings stay authoritative.
+    declared_max_feed_rate: float | None = None
+    # Header blocks the parser does not interpret, recorded raw:
+    # block kind -> list of key/value dicts, in file order.
+    # Recording without judging keeps unknown or future header
+    # content available for inspection instead of silently
+    # dropping it, and attaches no semantics to it.
+    header_extra: dict[str, list[dict[str, str]]] = field(
+        default_factory=dict)
+    # True when an embedded thumbnail block was present (its
+    # content is skipped unparsed).
+    has_thumbnail: bool = False
     # True when the file ever entered laser mode (M321).
     laser_mode: bool = False
     # False for synthesised project-file programs (.mks): their
@@ -254,6 +307,23 @@ class Program:
     # never judged, only recorded.
     tool_changes: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Per-line compacted byte length (comments and whitespace
+    # stripped), for the line-length check: the controller's play
+    # queue holds a fixed-size line buffer, so an over-long line
+    # is truncated or stops the job depending on the mainboard.
+    # (line_no, byte_length) for every line with any code content.
+    # Message lines (M117/M118) are excluded: their text payload
+    # is not compacted the same way and truncation there is
+    # benign. Empty for synthesised project programs.
+    compact_line_lengths: list[tuple[int, int]] = field(
+        default_factory=list)
+    # Console-only directives found in the file: (line_no, label)
+    # for $-commands ($J jog, $H home, ...) and realtime
+    # characters (?, !, ~, ^X/^Y/^Z). A played file should not
+    # contain these; the controller executes played lines through
+    # the same console path, so e.g. $H would home mid-job.
+    console_directives: list[tuple[int, str]] = field(
+        default_factory=list)
     # Explicit frame assertion for synthesised programs (project-file
     # adapter): None keeps the header-based behaviour.
     frame_override: bool | None = None
@@ -293,8 +363,18 @@ class Program:
         return best
 
 
+def _is_header_line(stripped: str) -> bool:
+    # Canonical form is a comment (';@MKR|...'); a bare '@MKR|...'
+    # line is tolerated as the same header so a writer that omits
+    # the comment marker does not lose its declarations (or get
+    # its header words parsed as motion).
+    return stripped.startswith(";@MKR|") or stripped.startswith("@MKR|")
+
+
 def _parse_header_line(line: str, prog: Program) -> None:
-    parts = [p.strip() for p in line[1:].split("|")]  # drop leading ';'
+    if line.startswith(";"):
+        line = line[1:]  # drop leading ';'
+    parts = [p.strip() for p in line.split("|")]
     if len(parts) < 2 or parts[0] != "@MKR":
         return
     prog.has_header = True
@@ -339,6 +419,13 @@ def _parse_header_line(line: str, prog: Program) -> None:
         prog.material_name = kv.get("name3") or kv.get("name1")
     elif kind == "UNIT":
         prog.unit_header = kv.get("value")
+    elif kind == "MAXFEEDRATE":
+        value = f("value")
+        if value is not None and value > 0:
+            prog.declared_max_feed_rate = value
+    else:
+        # Uninterpreted block: record raw, judge nothing.
+        prog.header_extra.setdefault(kind, []).append(kv)
 
 
 def _arc_points(x0, y0, x1, y1, cx, cy, cw: bool):
@@ -394,16 +481,40 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 spindle_on=spindle_on, laser_mode=laser_mode_state))
         px, py, pz, pzh = nx, ny, nz, nzh
 
+    in_thumbnail = False
     for line_no, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.strip()
-        if stripped.startswith(";@MKR|"):
+        # Embedded thumbnail: marker-delimited comment block whose
+        # payload (base64 image data) is skipped unparsed, so it
+        # can never leak into motion or line-hygiene facts.
+        if in_thumbnail:
+            if "thumbnail_image_end" in stripped:
+                in_thumbnail = False
+            continue
+        if "thumbnail_image_begin" in stripped:
+            in_thumbnail = True
+            prog.has_thumbnail = True
+            continue
+        if _is_header_line(stripped):
             _parse_header_line(stripped, prog)
             continue
         if stripped.startswith("%"):
             continue
-        code = PAREN_RE.sub("", raw)
+        code = _strip_paren_comments(raw)
         code = code.split(";", 1)[0]
-        if not code.strip():
+        code_stripped = code.strip()
+        if code_stripped:
+            # Line hygiene facts, recorded for every code line
+            # regardless of whether it carries modal words.
+            if not MESSAGE_RE.search(code_stripped):
+                compact = "".join(code_stripped.split())
+                prog.compact_line_lengths.append(
+                    (line_no,
+                     len(compact.encode("utf-8", "replace"))))
+            label = _console_directive_label(code_stripped)
+            if label is not None:
+                prog.console_directives.append((line_no, label))
+        if not code_stripped:
             continue
         words: dict[str, list[float]] = {}
         for letter, value in WORD_RE.findall(code):
