@@ -13,6 +13,7 @@ treatment they had in the 2.5D version of the setter check.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 from .i18n import t
@@ -81,6 +82,9 @@ class Options:
     # Per-tool overall lengths from the OAL supplement (the user's
     # declaration that the collar formula applies to those tools).
     tool_oal: dict[int, OalEntry] | None = None
+    # Arc radius-consistency tolerance override (mm); None uses
+    # the registry's defaults.arc_radius_tolerance_mm.
+    arc_radius_tolerance: float | None = None
 
 
 @dataclass
@@ -919,6 +923,164 @@ def _check_line_hygiene(prog: Program, reg: Registry,
                 prog.console_directives[0][0])
 
 
+_CAM_VERSION_RE = re.compile(r"^\d+(\.\d+)*$")
+
+
+def _check_header_honesty(prog: Program, res: CheckResult) -> None:
+    """Declared-vs-actual header consistency, INFO/hint level.
+
+    The MAXFEEDRATE header stays a hint only -- its semantics
+    are not established, so it never caps anything -- but when
+    the body's commanded feeds diverge materially from it, that
+    divergence is stated with both numbers. A Studio-style
+    header with a missing/zero time estimate or a missing or
+    unparseable CAM version is a provenance signal (hand-edited
+    file, third-party post, truncated export): stated as INFO,
+    and the writer is treated as unknown rather than assumed
+    current. Files without a header get none of this: there is
+    no declaration to be inconsistent with.
+    """
+    if not prog.has_header:
+        return
+    declared = prog.declared_max_feed_rate
+    if declared is not None and prog.max_feed is not None:
+        actual, line = prog.max_feed
+        # Material divergence: commanded feed above the declared
+        # value (beyond 1% rounding), or far below it (under a
+        # quarter -- the declared value then describes some
+        # other job or preset entirely).
+        if actual > declared * 1.01 or actual < declared * 0.25:
+            res.add("INFO",
+                    t("modal.header_feed_hint",
+                      declared=f"{declared:g}",
+                      actual=f"{actual:g}"),
+                    line)
+    if not prog.time_seen or not prog.time_estimate_seconds:
+        res.add("INFO", t("modal.header_time_missing"))
+    if not prog.cam_seen or not prog.cam_version \
+            or not _CAM_VERSION_RE.match(prog.cam_version):
+        res.add("INFO", t("modal.header_cam_unknown",
+                          version=prog.cam_version or "-"))
+
+
+def _check_unmodeled_codes(prog: Program, res: CheckResult) -> None:
+    """Unknown G/M codes warn loudly, aggregated by code.
+
+    The parser classifies every code as modeled, whitelisted
+    harmless, or unmodeled; this surfaces the third class. A
+    coordinate-system-changing code additionally marks every
+    later position-dependent verdict uncertain: the geometry
+    checks judged later lines under an origin assumption the
+    file has moved away from, and the report must not present
+    those verdicts as clean.
+    """
+    codes = sorted(prog.unmodeled_codes.items(),
+                   key=lambda kv: kv[1]["first_line"])
+    for label, entry in codes[:12]:
+        res.add("WARN",
+                t("modal.unmodeled_code", code=label,
+                  count=entry["count"]),
+                entry["first_line"])
+    if len(codes) > 12:
+        res.add("WARN",
+                t("modal.unmodeled_more", extra=len(codes) - 12,
+                  total=len(codes)))
+    if prog.coordinate_uncertain_from is not None:
+        res.add("WARN",
+                t("modal.coordinate_uncertain"),
+                prog.coordinate_uncertain_from)
+    if prog.first_move_without_motion_word is not None:
+        res.add("INFO", t("modal.move_no_motion_word"),
+                prog.first_move_without_motion_word)
+
+
+def _check_arcs(prog: Program, reg: Registry,
+                opts: Options | None, res: CheckResult) -> None:
+    """Arc geometry validation.
+
+    I/J arcs whose end radius differs from the start radius
+    beyond tolerance warn with both radii: controllers error,
+    spiral, or clamp on radius mismatch, so the sampled path
+    would silently diverge from execution. Arcs with no
+    determinable centre (no I/J, no usable R, degenerate zero
+    radius) warn that only the chord was checked and the bulge
+    is unbounded -- never a quiet note.
+    """
+    tol = (opts.arc_radius_tolerance
+           if opts is not None
+           and opts.arc_radius_tolerance is not None
+           else reg.arc_radius_tolerance)
+    mismatched = [f for f in prog.arc_facts
+                  if f["kind"] == "ij"
+                  and abs(f["r_end"] - f["r_start"]) > tol]
+    for fact in mismatched[:MAX_LISTED]:
+        res.add("WARN",
+                t("modal.arc_radius_mismatch",
+                  r_start=f"{fact['r_start']:.3f}",
+                  r_end=f"{fact['r_end']:.3f}",
+                  tol=f"{tol:g}"),
+                fact["line"])
+    if len(mismatched) > MAX_LISTED:
+        res.add("WARN",
+                t("summary.more",
+                  extra=len(mismatched) - MAX_LISTED,
+                  label=t("label.arc_mismatch"),
+                  total=len(mismatched)))
+    chord_only = [f for f in prog.arc_facts
+                  if f["kind"] in ("centreless", "degenerate",
+                                   "r_impossible")]
+    if chord_only:
+        res.add("WARN",
+                t("modal.arc_chord_only", count=len(chord_only)),
+                chord_only[0]["line"])
+
+
+def _check_wcs_inventory(prog: Program, reg: Registry,
+                         res: CheckResult) -> dict | None:
+    """Work-coordinate-system inventory.
+
+    Lists every WCS the file explicitly switches to, how often,
+    and whether its origin is declared in the file. G54 is the
+    plate frame Studio output already uses; its origin is not
+    declared in the file and is stated as such. A G10-declared
+    origin outside the registered reachable box warns. Switches
+    to G55-G59 without a declared origin already warn through
+    the unmodeled-code path; the inventory is the one place
+    that answers "which systems does this file use".
+    """
+    if not prog.wcs_uses:
+        return None
+    inventory = {}
+    for number in sorted(prog.wcs_uses):
+        use = prog.wcs_uses[number]
+        origin = prog.wcs_declared_origins.get(number)
+        inventory[f"G{number}"] = {
+            "count": use["count"],
+            "first_line": use["first_line"],
+            "declared_origin": origin,
+        }
+        if origin is not None:
+            res.add("INFO",
+                    t("modal.wcs_declared", code=f"G{number}",
+                      count=use["count"],
+                      x=origin["X"], y=origin["Y"], z=origin["Z"]),
+                    use["first_line"])
+            ox, oy = origin["X"], origin["Y"]
+            if ox is not None and oy is not None and not (
+                    reg.box_x[0] <= ox <= reg.box_x[1]
+                    and reg.box_y[0] <= oy <= reg.box_y[1]):
+                res.add("WARN",
+                        t("modal.wcs_origin_outside",
+                          code=f"G{number}", x=ox, y=oy),
+                        use["first_line"])
+        else:
+            res.add("INFO",
+                    t("modal.wcs_undeclared", code=f"G{number}",
+                      count=use["count"]),
+                    use["first_line"])
+    return inventory
+
+
 def check_modal(prog: Program, reg: Registry,
                 opts: Options | None = None) -> CheckResult:
     res = CheckResult("modal", t("title.modal"))
@@ -947,15 +1109,43 @@ def check_modal(prog: Program, reg: Registry,
     else:
         _check_speed_caps(prog, reg, res)
         _check_line_hygiene(prog, reg, res)
+        _check_header_honesty(prog, res)
+        _check_unmodeled_codes(prog, res)
+        _check_arcs(prog, reg, opts, res)
         plunges, new_material = _material_scan(prog)
         _check_plunge_scan(prog, reg, res, plunges)
         _check_probe_scan(prog, reg, res)
         _check_spindle_state(prog, reg, opts, res, new_material)
+    # Config sanity: sentinel-magnitude placeholder values in
+    # the registry config warn on every report until replaced
+    # with real data or removed.
+    for path in reg.load_warnings[:MAX_LISTED]:
+        res.add("WARN", t("modal.config_sentinel", path=path))
+    if len(reg.load_warnings) > MAX_LISTED:
+        res.add("WARN",
+                t("summary.more",
+                  extra=len(reg.load_warnings) - MAX_LISTED,
+                  label=t("label.config_sentinel"),
+                  total=len(reg.load_warnings)))
+    data: dict = {}
     if prog.tool_changes:
         # Recorded only: tool-change macro semantics are not
         # modelled, so the modal feed in effect at a change is
         # reported as data, never as a finding.
-        res.data = {"tool_changes": prog.tool_changes}
+        data["tool_changes"] = prog.tool_changes
+    if prog.has_modal_stream:
+        inventory = _check_wcs_inventory(prog, reg, res)
+        if inventory is not None:
+            data["wcs"] = inventory
+        if prog.unmodeled_codes:
+            data["unmodeled_codes"] = {
+                label: dict(entry)
+                for label, entry in prog.unmodeled_codes.items()}
+        if prog.coordinate_uncertain_from is not None:
+            data["coordinate_uncertain_from"] = \
+                prog.coordinate_uncertain_from
+    if data:
+        res.data = data
     return res
 
 

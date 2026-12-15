@@ -406,12 +406,52 @@ double-check, or downgraded in config. Split over-long
 lines in the post-processor or by hand; remove console
 directives from the program — they belong on the console.
 
+**码覆盖、圆弧与表头诚实（v0.5.1 起）。** 每个 G/M 码要么
+被建模、要么在显式已知无害白名单里、要么以 WARN 点名报出
+（按码聚合计数+首行）——未知码的机器侧效应（运动/偏移/
+IO）未被模拟，静默忽略会让后续结论建立在假前提上。坐标
+系变更码（G55–G59 切换、G92/G10 偏移）另报一条：自此行起
+位置相关结论不确定。文件显式切换的每个工件坐标系列入清单
+（次数、首行、原点是否在文件中声明；G10 声明原点在可达
+盒外警告）。圆弧：I/J 弧起终点半径差超
+`defaults.arc_radius_tolerance_mm`（默认 0.1）警告并给出两
+半径；R 形式弧解圆心后按真弧扫掠；无可定圆心的弧只查弦
+长并警告凸出无界。表头诚实（INFO/hint 级）：MAXFEEDRATE
+声明与正文实际最大 F 实质背离时给出两数（声明仍只作
+hint、不作上限）；TIME 缺失/为零、CAM 版本缺失/不可解析
+明示。config 中哨兵量级（>= 1,000,000）占位数值以 WARN
+点名键路径。
+**Code coverage, arcs, header honesty (v0.5.1).** Every G/M
+code is modeled, explicitly whitelisted as known-harmless, or
+warned by name (aggregated per code with count and first
+line) -- an unknown code's machine-side effect (motion,
+offset, IO) is not simulated, and silently ignoring it would
+rest later verdicts on a false premise. Coordinate-system-
+changing codes (G55-G59 switches, G92/G10 offsets) add a
+statement that position-dependent verdicts from that line on
+are uncertain. Every work coordinate system the file
+explicitly switches to is inventoried (count, first line,
+whether its origin is declared in the file; a G10-declared
+origin outside the reachable box warns). Arcs: an I/J arc
+whose end radius differs from its start radius beyond
+`defaults.arc_radius_tolerance_mm` (default 0.1) warns with
+both radii; R-form arcs resolve their centre and sweep as
+real arcs; an arc with no determinable centre is chord-checked
+only and warns that the bulge is unbounded. Header honesty
+(INFO/hint level): a MAXFEEDRATE declaration materially
+diverging from the body's actual maximum F states both
+numbers (the declaration stays a hint, never a cap); missing
+or zero TIME and missing or unparseable CAM version are
+stated. Sentinel-magnitude config values (>= 1,000,000)
+warn by key path.
+
 相关配置 / Related config: `limits.spindle_rpm_max`、
 `limits.feed_max`、`limits.*_published`、
 `limits.feed_firmware_clamp`、`limits.axis_feed_max`、
 `limits.line_length_max`、
 `defaults.plunge_feed_ratio`、`defaults.probe_feed_warn`、
-`defaults.no_tool_declaration_severity`、补充文件 `kind`。
+`defaults.no_tool_declaration_severity`、
+`defaults.arc_radius_tolerance_mm`、补充文件 `kind`。
 
 ---
 

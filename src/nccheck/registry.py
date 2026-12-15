@@ -18,6 +18,37 @@ from pathlib import Path
 # whole millimetres, so small rounding differences are accepted.
 _ZONE_RECT_TOL = 0.1
 
+# Sentinel-magnitude threshold for config sanity warnings.
+# Desktop-CNC config values are millimetres, rpm, or mm/min;
+# legitimate magnitudes stay well under 100,000 (the largest
+# registered values are parked-zone placeholders around 10,000).
+# A numeric leaf at or beyond 1,000,000 is placeholder-scale --
+# a stand-in for "unknown" that must not flow into checks as if
+# it were machine data.
+SENTINEL_MAGNITUDE = 1_000_000.0
+
+
+def sentinel_warnings(data, path: str = "") -> list[str]:
+    """Dotted paths of numeric leaves at sentinel magnitude.
+
+    Walks a parsed config mapping recursively. Booleans are not
+    numbers here. The caller surfaces each hit as a load-time
+    WARN naming the key; values are reported, never rewritten.
+    """
+    hits: list[str] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            hits.extend(sentinel_warnings(
+                value, f"{path}.{key}" if path else str(key)))
+    elif isinstance(data, (list, tuple)):
+        for i, value in enumerate(data):
+            hits.extend(sentinel_warnings(value, f"{path}[{i}]"))
+    elif isinstance(data, (int, float)) \
+            and not isinstance(data, bool) \
+            and abs(data) >= SENTINEL_MAGNITUDE:
+        hits.append(path or "(root)")
+    return hits
+
 
 def _setter_zone(st: dict) -> tuple[float, float, float, float]:
     """Derive the tool-setter avoidance zone (xmin, ymin, xmax, ymax)
@@ -243,6 +274,18 @@ class Registry:
     # unverifiable; users whose workflow always pre-installs may
     # downgrade the reminder to INFO.
     no_tool_declaration_severity: str = "WARN"
+    # Arc radius-consistency tolerance (mm, "defaults" key
+    # arc_radius_tolerance_mm): how far an I/J arc's end radius
+    # may differ from its start radius before it warns. CAM
+    # output rounds coordinates to ~0.01 mm, so radius noise
+    # from rounding stays under ~0.02 mm; 0.1 mm leaves margin
+    # for coarser posts while still catching hand edits and
+    # unit mix-ups, which diverge by far more.
+    arc_radius_tolerance: float = 0.1
+    # Dotted config paths whose values are sentinel-magnitude
+    # placeholders (see sentinel_warnings); surfaced as WARN
+    # findings by the modal check so they ride every report.
+    load_warnings: list[str] = field(default_factory=list)
     # 3D data (all optional in the JSON; checks degrade when absent)
     setter_centre: tuple[float, float] | None = None
     setter_column_radius: float | None = None
@@ -380,6 +423,9 @@ class Registry:
                 "INFO" if str(d.get(
                     "no_tool_declaration_severity", "warn")
                 ).strip().lower() == "info" else "WARN"),
+            arc_radius_tolerance=float(
+                d.get("arc_radius_tolerance_mm", 0.1)),
+            load_warnings=sentinel_warnings(data),
             skin_allowance=float(d.get("skin_allowance", 0.3)),
             setter_margin=float(d.get("setter_margin", 0.0)),
             diameter_tolerance=float(d.get("diameter_tolerance", 0.02)),
@@ -422,7 +468,8 @@ class Registry:
         """Load a plain single-file registry (the pre-plugin
         format; plugin files go through plugins.resolve_registry,
         which merges layers and then calls from_data)."""
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(
+            Path(path).read_text(encoding="utf-8-sig"))
         reg = cls.from_data(data)
         reg.source_path = Path(path)
         return reg

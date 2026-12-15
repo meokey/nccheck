@@ -59,6 +59,8 @@ _EN = {
     "label.spindle_gantry": "spindle-box / gantry-profile clashes",
     "label.spindle_setter_certain":
         "spindle-box / setter collisions (certain at the estimate tolerance)",
+    "label.arc_mismatch": "radius-mismatched arcs",
+    "label.config_sentinel": "sentinel config values",
     "label.spindle_gantry_certain":
         "spindle-box / gantry-profile clashes (certain at the estimate tolerance)",
     "name.blank": "blank",
@@ -262,6 +264,60 @@ _EN = {
         "belong on the console, not in a played program; the "
         "controller runs played lines through the console path, "
         "so their behaviour mid-job is undefined",
+    "modal.header_feed_hint":
+        "header declares MAXFEEDRATE {declared} mm/min but the "
+        "body commands up to {actual} mm/min: the declared "
+        "value is a hint only (its semantics are not "
+        "established) and caps nothing, but the divergence "
+        "suggests the header describes a different preset or "
+        "machine than the body was written for",
+    "modal.header_time_missing":
+        "header carries no usable time estimate (TIME missing "
+        "or zero): a provenance signal of a hand-edited file, "
+        "a third-party post, or a truncated export",
+    "modal.header_cam_unknown":
+        "header CAM version missing or unparseable "
+        "({version}): writer treated as unknown; no "
+        "version-dependent behaviour is assumed",
+    "modal.unmodeled_code":
+        "{code} x{count}: code the checker does not model and "
+        "has not whitelisted as harmless -- its machine-side "
+        "effect (motion, offset, or IO) is not simulated, so "
+        "verdicts that depend on it may be wrong",
+    "modal.unmodeled_more":
+        "... and {extra} more unmodeled code(s) ({total} total)",
+    "modal.coordinate_uncertain":
+        "coordinate-system-changing code the checker does not "
+        "apply: position-dependent verdicts from this line on "
+        "rest on an origin assumption the file has moved away "
+        "from and are uncertain, not clean",
+    "modal.move_no_motion_word":
+        "first coordinate move arrives before any motion word "
+        "(G0/G1/G2/G3): read as rapid by modal default, which "
+        "the file never stated",
+    "modal.arc_radius_mismatch":
+        "arc end radius {r_end} mm differs from start radius "
+        "{r_start} mm by more than the {tol} mm tolerance: "
+        "controllers error, spiral, or clamp on radius "
+        "mismatch, so execution would diverge from the "
+        "sampled path",
+    "modal.arc_chord_only":
+        "{count} arc(s) with no determinable centre (no I/J, "
+        "no usable R, or degenerate): only the chord was "
+        "checked and the arc bulge is unbounded",
+    "modal.wcs_declared":
+        "{code} used x{count}; origin declared in file at "
+        "X{x} Y{y} Z{z} (recorded, not applied)",
+    "modal.wcs_undeclared":
+        "{code} used x{count}; origin not declared in file",
+    "modal.wcs_origin_outside":
+        "{code} declared origin X{x} Y{y} lies outside the "
+        "registered reachable box",
+    "modal.config_sentinel":
+        "config value {path} is sentinel-magnitude "
+        "(placeholder-scale, >= 1,000,000): treated as "
+        "suspect data, not machine data -- replace it with a "
+        "real value or remove it",
     # ---- north overhang ----------------------------------------------
     "north.no_blank":
         "no blank placement given (--blank-north or --blank-polygon); "
@@ -387,8 +443,6 @@ _EN = {
         "the flute-length lower bound (tier 3: flute {flute} mm); the "
         "stickout itself is unrecorded",
     # ---- parser / library --------------------------------------------
-    "parser.arc_note":
-        "line {line}: arc without I/J centre; checked as a straight chord",
     "lib.snapshot":
         "repository snapshot {name} (dated {date}; confirmed current baseline)",
     "lib.live": "live application database at {path}",
@@ -663,6 +717,8 @@ _ZH = {
     "label.spindle_setter": "主轴盒/对刀仪相交",
     "label.spindle_gantry": "主轴盒/龙门剖面冲突",
     "label.spindle_setter_certain": "主轴盒/对刀仪碰撞（在估算容差下确定）",
+    "label.arc_mismatch": "半径不一致圆弧",
+    "label.config_sentinel": "哨兵量级 config 值",
     "label.spindle_gantry_certain": "主轴盒/龙门剖面冲突（在估算容差下确定）",
     "name.blank": "坯料",
     "name.blank_polygon": "坯料（来自多边形）",
@@ -817,6 +873,48 @@ _ZH = {
         "文件中含 {count} 条控制台专属指令（{directives}）："
         "$ 命令与实时字符属于控制台、不属于播放程序；控制器"
         "经控制台路径执行播放行，其在 job 中途的行为未定义",
+    "modal.header_feed_hint":
+        "表头声明 MAXFEEDRATE {declared} mm/min，但正文命令"
+        "最高 {actual} mm/min：声明值仅作 hint（语义未证、"
+        "不作上限），但背离提示表头与正文可能来自不同预设"
+        "或机型",
+    "modal.header_time_missing":
+        "表头无可用时间估计（TIME 缺失或为零）：手改文件、"
+        "第三方后处理或截断导出的出处信号",
+    "modal.header_cam_unknown":
+        "表头 CAM 版本缺失或不可解析（{version}）：写入方"
+        "按未知处理，不假设任何版本相关行为",
+    "modal.unmodeled_code":
+        "{code} x{count}：检查器未建模、也未列入已知无害"
+        "白名单的码——其机器侧效应（运动/偏移/IO）未被"
+        "模拟，依赖它的结论可能错误",
+    "modal.unmodeled_more":
+        "……另有 {extra} 个未建模码（共 {total} 个）",
+    "modal.coordinate_uncertain":
+        "检查器不应用的坐标系变更码：自此行起的位置相关"
+        "结论建立在文件已偏离的原点假设上，不确定、非干净"
+        "通过",
+    "modal.move_no_motion_word":
+        "首个坐标移动出现在任何运动词（G0/G1/G2/G3）之前："
+        "按模态默认读作快移，文件并未声明",
+    "modal.arc_radius_mismatch":
+        "圆弧终点半径 {r_end} mm 与起点半径 {r_start} mm "
+        "之差超过 {tol} mm 容差：控制器对半径不一致会"
+        "报警、螺旋或钳制，执行将偏离采样路径",
+    "modal.arc_chord_only":
+        "{count} 条无可定圆心的圆弧（无 I/J、无可用 R 或"
+        "退化）：只检查了弦长，弧的凸出部分无界",
+    "modal.wcs_declared":
+        "{code} 使用 x{count}；原点在文件中声明为 "
+        "X{x} Y{y} Z{z}（仅记录、不应用）",
+    "modal.wcs_undeclared":
+        "{code} 使用 x{count}；原点未在文件中声明",
+    "modal.wcs_origin_outside":
+        "{code} 声明原点 X{x} Y{y} 位于登记可达盒之外",
+    "modal.config_sentinel":
+        "config 值 {path} 为哨兵量级（占位规模，>= "
+        "1,000,000）：按可疑数据处理、非机器数据——请换"
+        "真实值或删除",
     # ---- north overhang ----------------------------------------------
     "north.no_blank": "未给出坯料摆放（--blank-north 或 --blank-polygon）；北悬出检查跳过",
     "north.no_motion": "文件中无运动；工件在台面上的位置未知",
@@ -896,7 +994,6 @@ _ZH = {
         "T{num}：对刀仪上方的主轴盒间隙已由刃长下界证明（第 3 层：刃长 {flute} mm）；"
         "stickout 本身未记录",
     # ---- parser / library --------------------------------------------
-    "parser.arc_note": "第 {line} 行：圆弧无 I/J 圆心；按直线弦长检查",
     "lib.snapshot": "仓库快照 {name}（日期 {date}；已确认的现行基线）",
     "lib.live": "应用程序实时数据库，位于 {path}",
     "lib.explicit": "命令行给定的数据库：{path}",

@@ -62,7 +62,7 @@ class OalEntry:
 
 
 def load_oal_supplement(path: str | Path) -> dict[int, OalEntry]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     tools = data.get("tools", data)
     out: dict[int, OalEntry] = {}
     for key, val in tools.items():
