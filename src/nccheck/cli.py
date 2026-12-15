@@ -123,7 +123,7 @@ def _load_obstacles(args, ap) -> list[Obstacle]:
         obstacles.append(Obstacle(name.strip(), *vals))
     if args.obstacles_json:
         for j, item in enumerate(json.loads(Path(
-                args.obstacles_json).read_text(encoding="utf-8"))):
+                args.obstacles_json).read_text(encoding="utf-8-sig"))):
             obstacles.append(Obstacle(
                 str(item.get("name", t("name.obstacle_n", n=j + 1))),
                 float(item["xmin"]), float(item["ymin"]),
@@ -218,7 +218,7 @@ def _run_project(args, ap) -> int:
         polygon = None
         if args.blank_polygon:
             polygon = json.loads(
-                Path(args.blank_polygon).read_text(encoding="utf-8"))
+                Path(args.blank_polygon).read_text(encoding="utf-8-sig"))
         obstacles = _load_obstacles(args, ap)
         oal_path = _resolve_oal_path(args, reg)
         tool_oal = load_oal_supplement(oal_path) \
@@ -360,7 +360,7 @@ def _run_audit_cli(argv: list[str]) -> int:
         return 2
     config_path = reg.source_path or Path("(registry)")
     try:
-        text = Path(args.file).read_text(encoding="utf-8",
+        text = Path(args.file).read_text(encoding="utf-8-sig",
                                          errors="replace")
     except OSError as exc:
         print(f"nccheck: {exc}", file=sys.stderr)
@@ -558,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if is_project:
         return _run_project(args, ap)
-    text = Path(args.file).read_text(encoding="utf-8", errors="replace")
+    text = Path(args.file).read_text(encoding="utf-8-sig", errors="replace")
     try:
         reg = _resolve(args, declared=scan_declared_machine(text))
     except PluginError as exc:
@@ -583,7 +583,7 @@ def main(argv: list[str] | None = None) -> int:
         polygon = None
         if args.blank_polygon:
             polygon = json.loads(
-                Path(args.blank_polygon).read_text(encoding="utf-8"))
+                Path(args.blank_polygon).read_text(encoding="utf-8-sig"))
         obstacles = _load_obstacles(args, ap)
         oal_path = _resolve_oal_path(args, reg)
         tool_oal = load_oal_supplement(oal_path) \

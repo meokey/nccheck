@@ -85,7 +85,7 @@ class PluginError(Exception):
 
 def _read_json(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as exc:
         raise PluginError(f"{path}: cannot read file ({exc})")
     except json.JSONDecodeError as exc:

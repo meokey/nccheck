@@ -27,6 +27,9 @@ reads:
 | `MATERIAL` | `name1` / `name3` | 按名查库材料规格（坯厚兜底） / material-spec lookup for stock thickness |
 | `UNIT` | `value` | modal 的单位声明 / the modal unit declaration |
 | `MAXFEEDRATE` | `value` | 文件自声明进给上限，记录为 hint、不参与判定（语义未证：可能只是 CAM 库机型值的回声）/ the file's declared feed ceiling, recorded as a hint only and not judged (meaning unproven: it may merely echo the CAM library's per-model value) |
+| `CAM` | `id`、`name`、`v` | 写入方身份；版本缺失/不可解析时 modal 明示写入方未知 / writer identity; a missing or unparseable version is stated as unknown writer |
+| `TIME` | `seconds` | 估计加工时长；缺失或为零时 modal 明示（出处信号）/ estimated machining time; missing or zero is stated as a provenance signal |
+| `ORIGIN` | `id`、`type_name`、`x`、`y`、`z` | CAM 作业原点声明，原样记录、不平移坐标 / declared job origin, recorded verbatim, never used to shift coordinates |
 
 表头里检查器不解释的块（新版本 Studio 新增的块、或本表
 未列的块）原样记录、不赋语义、不报错——未知字段永远容
@@ -43,6 +46,15 @@ block `;(thumbnail_image_begin/end)` is skipped unparsed.
 没有表头的手写文件（探测、激光等）照样能查，但坐标系无法
 确认：几何结论按未证实坐标系降级（如 travel-box 的出盒由
 FAIL 降为 WARN 并注明）。
+
+All text inputs (NC programs, JSON config/plugins, CLI JSON
+arguments) are decoded as UTF-8 with optional BOM
+(`utf-8-sig`), so files saved from Windows editors load
+identically with or without a byte-order mark.
+
+所有文本输入（NC 程序、JSON 配置/插件、CLI JSON 参数）均以
+可带 BOM 的 UTF-8（`utf-8-sig`）解码，Windows 编辑器保存的
+文件带不带 BOM 都同样加载。
 
 Headerless hand-written files (probing, laser, …) are still
 checked, but their frame is unconfirmed: geometric verdicts

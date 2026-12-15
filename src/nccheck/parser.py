@@ -21,8 +21,6 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .i18n import t
-
 WORD_RE = re.compile(r"([A-Za-z])([+-]?(?:\d+(?:\.\d*)?|\.\d+))")
 MESSAGE_RE = re.compile(r"(?<![A-Za-z])M11[78](?![\d.])",
                         re.IGNORECASE)
@@ -65,6 +63,58 @@ def _console_directive_label(code: str) -> str | None:
 
 ARC_STEP_MM = 1.0
 ARC_STEP_RAD = math.radians(5.0)
+
+# --- G/M code coverage -------------------------------------------------
+# Every code a file can carry falls in exactly one class:
+# modeled (the parser applies its semantics), whitelisted
+# (documented semantics, no effect on any check verdict), or
+# unmodeled (reported loudly, aggregated by code). A code earns
+# a whitelist place only when its semantics are documented and
+# side-effect-free for checking purposes; everything else warns
+# until modeled or whitelisted. The tables were seeded from a
+# scan of every G/M code occurring in the golden corpus and the
+# staged community samples, so real Studio output stays quiet
+# while genuinely unknown codes surface.
+#
+# Modeled G: G0/G1 motion, G2/G3 arcs, G17 XY plane (the plane
+# arc sampling assumes; G18/G19 stay unmodeled), G20/G21 units,
+# G28/G30 return home (position unknown afterwards), G38.2
+# probe, G53 machine coordinates, G54 the plate frame Studio
+# output already uses, G90/G91 distance mode, G94 feed per
+# minute (G95 feed per revolution changes F semantics and
+# stays unmodeled).
+MODELED_G = frozenset({
+    0.0, 1.0, 2.0, 3.0, 17.0, 20.0, 21.0, 28.0, 30.0, 38.2,
+    53.0, 54.0, 90.0, 91.0, 94.0})
+# Whitelisted G: G4 dwell, G40 cutter-compensation cancel,
+# G49 tool-length-offset cancel, G80 canned-cycle cancel --
+# cancels of features whose enabling codes (G41/G42, G43/G44,
+# G81-G89) are themselves unmodeled and warn.
+WHITELIST_G = frozenset({4.0, 40.0, 49.0, 80.0})
+# Work-coordinate switches away from G54 and offset-setting
+# codes: known codes whose origin the checker does not apply.
+# They warn as unmodeled and mark later position verdicts
+# uncertain.
+WCS_SWITCH_G = frozenset({55.0, 56.0, 57.0, 58.0, 59.0})
+OFFSET_G = frozenset({10.0, 92.0, 92.1, 92.2, 92.3})
+# Modeled M: M2/M30 program end, M3/M4 spindle start, M5 stop,
+# M6 tool change, M117/M118 message display, M321/M322 laser
+# mode enter/exit.
+MODELED_M = frozenset({
+    2.0, 3.0, 4.0, 5.0, 6.0, 30.0, 117.0, 118.0, 321.0, 322.0})
+# Whitelisted M: M0/M1 program/optional stop (operator pause,
+# no motion), M7/M8/M9 mist/flood coolant on and coolant off
+# (standard accessory outputs), M331.4/M332.4 antistatic
+# ionizer on/off (accessory output toggle, as documented by
+# the comment in files that use it).
+WHITELIST_M = frozenset({0.0, 1.0, 7.0, 8.0, 9.0, 331.4, 332.4})
+
+
+def _code_label(letter: str, value: float) -> str:
+    """'G54' / 'M332.4' style label for a G/M code value."""
+    if value == int(value):
+        return f"{letter}{int(value)}"
+    return f"{letter}{value:g}"
 
 
 @dataclass
@@ -267,6 +317,25 @@ class Program:
     # value) is not established, so no check consumes it yet;
     # the published/configured ceilings stay authoritative.
     declared_max_feed_rate: float | None = None
+    # CAM writer identity from the CAM header block (id/name/v
+    # words). cam_seen records the block's presence even when its
+    # version word is missing or unparseable, so the header-honesty
+    # check can tell "no header at all" from "header present but
+    # writer unknown". cam_version is the raw version string.
+    cam_seen: bool = False
+    cam_name: str | None = None
+    cam_version: str | None = None
+    # Estimated machining time from the TIME header block
+    # (seconds word). time_seen likewise records presence;
+    # time_estimate_seconds is None when the word is missing or
+    # unparseable.
+    time_seen: bool = False
+    time_estimate_seconds: float | None = None
+    # Declared job origin from the ORIGIN header block, raw
+    # key/value words (id/type_name/x/y/z). This is the CAM job
+    # origin, not a work-coordinate-system origin; recorded for
+    # the report, never used to shift coordinates.
+    declared_origin: dict[str, str] | None = None
     # Header blocks the parser does not interpret, recorded raw:
     # block kind -> list of key/value dicts, in file order.
     # Recording without judging keeps unknown or future header
@@ -324,6 +393,42 @@ class Program:
     # the same console path, so e.g. $H would home mid-job.
     console_directives: list[tuple[int, str]] = field(
         default_factory=list)
+    # G/M codes outside the modeled table and the known-harmless
+    # whitelist, aggregated by code label: label -> {count,
+    # first_line}. The checker either models a code, explicitly
+    # whitelists it as harmless, or says out loud that it saw
+    # something it does not understand -- silently ignoring an
+    # unmodeled code would let downstream verdicts rest on a
+    # false premise (a coordinate switch or a self-motion macro
+    # changes what every later line means).
+    unmodeled_codes: dict[str, dict] = field(default_factory=dict)
+    # First line carrying a coordinate-system-changing code the
+    # checker does not apply (G55-G59 switch, G92/G10 offset):
+    # position-dependent verdicts from there on rest on an origin
+    # assumption the file has moved away from, and are reported
+    # as uncertain rather than clean.
+    coordinate_uncertain_from: int | None = None
+    # Work-coordinate-system inventory: WCS number (54-59) ->
+    # {count, first_line} for every explicit G54-G59 switch.
+    # G54 is the frame Studio output is already in; the others
+    # switch to origins the file does not declare to the checker.
+    wcs_uses: dict[int, dict] = field(default_factory=dict)
+    # Origins declared in-file via G10 L2/L20 P<n> X/Y/Z words:
+    # WCS number -> {x, y, z} with None for undeclared axes.
+    # Recorded for the inventory; the checker does not apply
+    # them (the switch itself is reported as uncertain above).
+    wcs_declared_origins: dict[int, dict] = field(
+        default_factory=dict)
+    # Arc geometry facts for the arc check: dicts with kind
+    # ('ij' centre-offset arc with r_start/r_end, 'r' radius-form
+    # arc resolved to a centre, 'centreless' no I/J and no R,
+    # 'degenerate' zero start radius, 'r_impossible' radius too
+    # small for the chord or a full-circle R arc) and line.
+    arc_facts: list[dict] = field(default_factory=list)
+    # Line of the first coordinate move that arrives before any
+    # motion word (G0/G1/G2/G3/G38.2): the parser reads it as
+    # rapid by modal default, which the file never stated.
+    first_move_without_motion_word: int | None = None
     # Explicit frame assertion for synthesised programs (project-file
     # adapter): None keeps the header-based behaviour.
     frame_override: bool | None = None
@@ -423,6 +528,15 @@ def _parse_header_line(line: str, prog: Program) -> None:
         value = f("value")
         if value is not None and value > 0:
             prog.declared_max_feed_rate = value
+    elif kind == "CAM":
+        prog.cam_seen = True
+        prog.cam_name = kv.get("name") or kv.get("id") or None
+        prog.cam_version = kv.get("v") or None
+    elif kind == "TIME":
+        prog.time_seen = True
+        prog.time_estimate_seconds = f("seconds")
+    elif kind == "ORIGIN":
+        prog.declared_origin = dict(kv)
     else:
         # Uninterpreted block: record raw, judge nothing.
         prog.header_extra.setdefault(kind, []).append(kv)
@@ -454,6 +568,42 @@ def _arc_points(x0, y0, x1, y1, cx, cy, cw: bool):
     return pts
 
 
+def _arc_centre_from_radius(x0, y0, x1, y1, radius: float,
+                            cw: bool):
+    """Centre of an R-form arc, or None when no such arc exists.
+
+    The sign convention is the usual one: positive R selects the
+    minor arc (sweep <= 180 degrees), negative R the major arc.
+    Of the two candidate centres on the chord's perpendicular
+    bisector, the one whose sweep in the commanded direction
+    matches the sign class is the centre. A radius smaller than
+    half the chord, or a zero chord (full circle, which R form
+    cannot express), has no centre.
+    """
+    dx, dy = x1 - x0, y1 - y0
+    chord = math.hypot(dx, dy)
+    r = abs(radius)
+    if chord <= 0 or r < chord / 2.0 - 1e-9:
+        return None
+    h = math.sqrt(max(r * r - (chord / 2.0) ** 2, 0.0))
+    mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    ux, uy = -dy / chord, dx / chord
+    for sign in (1.0, -1.0):
+        cx, cy = mx + sign * h * ux, my + sign * h * uy
+        a0 = math.atan2(y0 - cy, x0 - cx)
+        a1 = math.atan2(y1 - cy, x1 - cx)
+        if cw:
+            sweep = (a0 - a1) % (2 * math.pi)
+        else:
+            sweep = (a1 - a0) % (2 * math.pi)
+        if sweep == 0:
+            sweep = 2 * math.pi
+        minor = sweep <= math.pi + 1e-9
+        if (radius > 0) == minor:
+            return cx, cy
+    return None
+
+
 def parse_program(text: str, g54_offset: tuple[float, float],
                   plate_top_machine_z: float) -> Program:
     prog = Program()
@@ -470,10 +620,29 @@ def parse_program(text: str, g54_offset: tuple[float, float],
     feed: float | None = None
     spindle_on = False
     laser_mode_state = False
+    saw_motion_word = False
+    # True after a return-home code (G28/G30): the head went to a
+    # home position the checker does not model in plate
+    # coordinates, so the next segment's start point is unknown
+    # (its programmed endpoint is still checked).
+    position_unknown = False
+    home_pending = False
 
     def emit(line_no, kind, nx, ny, nz, nzh):
-        nonlocal px, py, pz, pzh
-        if (nx, ny, nz, nzh) != (px, py, pz, pzh):
+        nonlocal px, py, pz, pzh, position_unknown
+        if position_unknown:
+            # Start point is an artefact: collapse it onto the
+            # endpoint so only the programmed arrival is judged,
+            # and mark the start unknown like the file's first
+            # segment.
+            prog.segments.append(Segment(
+                line=line_no, kind=kind, x0=nx, y0=ny, x1=nx, y1=ny,
+                z0=nz, z1=nz, zh0=nzh, zh1=nzh,
+                tool=tool, spindle_rpm=rpm, feed=feed,
+                spindle_on=spindle_on, laser_mode=laser_mode_state,
+                start_known=False))
+            position_unknown = False
+        elif (nx, ny, nz, nzh) != (px, py, pz, pzh):
             prog.segments.append(Segment(
                 line=line_no, kind=kind, x0=px, y0=py, x1=nx, y1=ny,
                 z0=pz, z1=nz, zh0=pzh, zh1=nzh,
@@ -524,6 +693,50 @@ def parse_program(text: str, g54_offset: tuple[float, float],
 
         gvals = words.get("G", [])
         mvals = words.get("M", [])
+        # Code coverage: classify every G/M code on the line.
+        # Message lines (M117/M118) carry free text whose letter
+        # pairs are not codes, so they are exempt. Unmodeled
+        # codes aggregate by label; coordinate-system switches
+        # and offset codes additionally mark later position
+        # verdicts uncertain; explicit WCS switches feed the
+        # inventory whatever their class.
+        if not MESSAGE_RE.search(code_stripped):
+            def _unmodeled(label):
+                entry = prog.unmodeled_codes.setdefault(
+                    label, {"count": 0, "first_line": line_no})
+                entry["count"] += 1
+
+            def _uncertain():
+                if prog.coordinate_uncertain_from is None:
+                    prog.coordinate_uncertain_from = line_no
+
+            for g in gvals:
+                if 54.0 <= g <= 59.0 and g == int(g):
+                    use = prog.wcs_uses.setdefault(
+                        int(g), {"count": 0,
+                                 "first_line": line_no})
+                    use["count"] += 1
+                if g in MODELED_G or g in WHITELIST_G:
+                    continue
+                _unmodeled(_code_label("G", g))
+                if g in WCS_SWITCH_G or g in OFFSET_G:
+                    _uncertain()
+                if g == 10.0:
+                    # G10 L2/L20 P<n> X/Y/Z declares a WCS
+                    # origin. Record it for the inventory; the
+                    # checker does not apply it.
+                    lvals = words.get("L", [])
+                    pvals = words.get("P", [])
+                    if (lvals and lvals[-1] in (2.0, 20.0)
+                            and pvals and 1 <= pvals[-1] <= 6):
+                        prog.wcs_declared_origins[int(pvals[-1]) + 53] = {
+                            axis: (words[axis][-1]
+                                   if axis in words else None)
+                            for axis in ("X", "Y", "Z")}
+            for mv in mvals:
+                if mv in MODELED_M or mv in WHITELIST_M:
+                    continue
+                _unmodeled(_code_label("M", mv))
         # Within one block the execution order of M words is not
         # defined by the file; the order below takes the benign
         # reading of combined blocks (mode switch before start,
@@ -606,9 +819,25 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 prog.saw_g20 = True
             elif g in (0.0, 1.0, 2.0, 3.0):
                 motion_mode = gi
+                saw_motion_word = True
+        if is_probe:
+            saw_motion_word = True
+        if 28.0 in gvals or 30.0 in gvals:
+            # Return home: the machine moves to a home position
+            # the checker does not model. Any XYZ words on the
+            # line are an intermediate point (handled below as a
+            # normal move); afterwards the position is unknown
+            # until the next programmed move re-establishes it.
+            if any(k in words for k in ("X", "Y", "Z")):
+                home_pending = True
+            else:
+                position_unknown = True
 
         if not any(k in words for k in ("X", "Y", "Z")):
             continue
+        if (not saw_motion_word
+                and prog.first_move_without_motion_word is None):
+            prog.first_move_without_motion_word = line_no
 
         # Target plate-frame X/Y. Incremental deltas are frame-independent;
         # absolute G53 words arrive in machine coordinates and convert.
@@ -645,10 +874,40 @@ def parse_program(text: str, g54_offset: tuple[float, float],
             if "I" in words or "J" in words:
                 cx = px + (words["I"][-1] if "I" in words else 0.0)
                 cy = py + (words["J"][-1] if "J" in words else 0.0)
-                pts = _arc_points(px, py, nx, ny, cx, cy, cw)
+                r_start = math.hypot(px - cx, py - cy)
+                r_end = math.hypot(nx - cx, ny - cy)
+                if r_start <= 0:
+                    prog.arc_facts.append(
+                        {"kind": "degenerate", "line": line_no})
+                    pts = [(nx, ny)]
+                else:
+                    prog.arc_facts.append(
+                        {"kind": "ij", "line": line_no,
+                         "r_start": r_start, "r_end": r_end})
+                    pts = _arc_points(px, py, nx, ny, cx, cy, cw)
+            elif "R" in words:
+                # Radius-form arc: resolve the centre from the
+                # signed radius so the bulge is swept like any
+                # other arc instead of going unchecked.
+                centre = _arc_centre_from_radius(
+                    px, py, nx, ny, words["R"][-1], cw)
+                if centre is None:
+                    prog.arc_facts.append(
+                        {"kind": "r_impossible", "line": line_no,
+                         "radius": words["R"][-1]})
+                    pts = [(nx, ny)]
+                else:
+                    prog.arc_facts.append(
+                        {"kind": "r", "line": line_no})
+                    pts = _arc_points(px, py, nx, ny,
+                                      centre[0], centre[1], cw)
             else:
+                # No centre can be determined: only the chord is
+                # checked and the bulge is unbounded. Recorded
+                # as a fact for a WARN, not a quiet note.
+                prog.arc_facts.append(
+                    {"kind": "centreless", "line": line_no})
                 pts = [(nx, ny)]
-                prog.notes.append(t("parser.arc_note", line=line_no))
             sx, sy, sz, szh = px, py, pz, pzh
             n = len(pts)
             for i, (ax_, ay_) in enumerate(pts):
@@ -660,12 +919,17 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                     line=line_no, kind="feed", x0=sx, y0=sy, x1=ax_, y1=ay_,
                     z0=sz, z1=az, zh0=szh, zh1=azh, tool=tool,
                     spindle_rpm=rpm, feed=feed, spindle_on=spindle_on,
-                    laser_mode=laser_mode_state))
+                    laser_mode=laser_mode_state,
+                    start_known=not (i == 0 and position_unknown)))
                 sx, sy, sz, szh = ax_, ay_, az, azh
+            position_unknown = False
             px, py, pz, pzh = nx, ny, nz, nzh
         else:
             emit(line_no, "rapid" if motion_mode == 0 else "feed",
                  nx, ny, nz, nzh)
+        if home_pending:
+            home_pending = False
+            position_unknown = True
 
     prog.end_spindle_on = spindle_on
     prog.end_laser_mode = laser_mode_state

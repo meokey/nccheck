@@ -426,7 +426,7 @@ def load_project(path: Path) -> Project:
     else:
         prj_raw = path.read_bytes()
     try:
-        doc = json.loads(prj_raw.decode("utf-8"))
+        doc = json.loads(prj_raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise MksError(f"project JSON does not parse: {exc}")
     proj = doc.get("project") if isinstance(doc, dict) else None

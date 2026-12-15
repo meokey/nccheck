@@ -1,5 +1,61 @@
 # Changelog / 变更记录
 
+## v0.5.1 — 2026-12-14
+
+- **未知 G/M 码不再静默忽略**（#15，安全面）：每个码要么
+  被建模、要么在显式已知无害白名单里、要么以 WARN 点名
+  报出（按码聚合计数+首行），含纯 IO 类 M 码。坐标系变更
+  码（G55–G59、G92/G10）另明示自此行起位置相关结论不
+  确定；G28/G30 回零后下一段起点按未知处理；首个坐标移动
+  无运动词时 INFO 明示按快移读。白名单由金标+社区样本全
+  码扫描定表，真实 Studio 输出保持安静。
+  **Unknown G/M codes are no longer silently ignored**
+  (#15, safety): every code is modeled, explicitly
+  whitelisted as known-harmless, or warned by name
+  (aggregated per code with count and first line),
+  including pure IO-class M codes. Coordinate-system-
+  changing codes (G55-G59, G92/G10) additionally state that
+  later position-dependent verdicts are uncertain; after a
+  G28/G30 return home the next segment's start is unknown;
+  a first coordinate move with no motion word is stated as
+  read-as-rapid. The whitelist was seeded from a scan of
+  every code in the golden and staged community corpora, so
+  real Studio output stays quiet.
+- **工件坐标系清单**（#2）：文件显式切换的每个 WCS 列出
+  次数、首行与原点是否在文件中声明（G10 声明原点记录
+  并查可达盒）；JSON 报告带结构化 `wcs` 数据。
+  **Work-coordinate-system inventory** (#2): every WCS the
+  file explicitly switches to is listed with count, first
+  line, and whether its origin is declared in the file
+  (G10-declared origins are recorded and checked against
+  the reachable box); JSON reports carry structured `wcs`
+  data.
+- **圆弧几何校验**（#20）：I/J 弧起终点半径差超容差
+  （`defaults.arc_radius_tolerance_mm`，默认 0.1 mm）WARN
+  并给出两半径；R 形式弧解圆心按真弧扫掠（正 R 小弧、
+  负 R 大弧）；无可定圆心的弧由静默 note 升 WARN（只查
+  弦长、凸出无界）。
+  **Arc geometry validation** (#20): I/J arcs whose end
+  radius differs from the start radius beyond tolerance
+  (`defaults.arc_radius_tolerance_mm`, default 0.1 mm)
+  warn with both radii; R-form arcs resolve their centre
+  and sweep as real arcs (positive R minor, negative R
+  major); centre-less arcs rise from a quiet note to a
+  WARN (chord-only, bulge unbounded).
+- **表头诚实 + 输入健壮性**（#21 余项）：MAXFEEDRATE
+  声明与正文实际最大 F 实质背离时 INFO 给出两数（声明
+  仍只作 hint）；TIME 缺失/为零、CAM 版本缺失/不可解析
+  INFO 明示；全部文本/JSON 输入 BOM 容忍（utf-8-sig）；
+  config 哨兵量级（>= 1,000,000）占位数值 WARN 点名键
+  路径。
+  **Header honesty + input robustness** (#21 remainder):
+  a MAXFEEDRATE declaration materially diverging from the
+  body's actual maximum F states both numbers at INFO (the
+  declaration stays a hint); missing/zero TIME and missing
+  or unparseable CAM version are stated; all text/JSON
+  inputs tolerate a UTF-8 BOM; sentinel-magnitude config
+  values (>= 1,000,000) warn by key path.
+
 ## v0.5.0 — 2026-12-14
 
 - **ToolDance X1 机型插件**（`--machine tooldance-x1`）：只带
