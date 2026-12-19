@@ -81,7 +81,9 @@ def test_zh_locale_renders_known_finding_in_chinese(
 def _corpus_file() -> Path:
     # A real production program (as in the golden tests): it passes
     # the full CLI path \u2014 private registry plus auto-discovered
-    # library \u2014 with verdict PASS.
+    # library. The corpus head is a probe program with no
+    # tool declaration, so the verdict is WARN (spindle-box
+    # sweep unverified), never a bare PASS.
     tool_dir = Path(__file__).resolve().parents[1]
     parents = tool_dir.parents
     repo_root = parents[1] if len(parents) > 1 else tool_dir
@@ -103,7 +105,7 @@ def _run_cli(capsys, *args):
 def test_cli_lang_flag_selects_chinese(capsys):
     rc, out = _run_cli(capsys, "--lang", "zh")
     assert rc == 0
-    assert "\u7ed3\u8bba\uff1aPASS" in out
+    assert "\u7ed3\u8bba\uff1aWARN" in out
     assert "\u673a\u5668\u767b\u8bb0\u518c" in out
 
 
@@ -111,7 +113,7 @@ def test_cli_env_selects_chinese_and_flag_overrides(capsys, monkeypatch):
     monkeypatch.setenv("NCCHECK_LANG", "zh")
     rc, out = _run_cli(capsys)
     assert rc == 0
-    assert "\u7ed3\u8bba\uff1aPASS" in out
+    assert "\u7ed3\u8bba\uff1aWARN" in out
     rc, out = _run_cli(capsys, "--lang", "en")
     assert rc == 0
-    assert "verdict: PASS" in out
+    assert "verdict: WARN" in out

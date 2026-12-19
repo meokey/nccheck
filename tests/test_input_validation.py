@@ -256,8 +256,14 @@ def _cli_args(tmp_path, nc, *extra):
     empty_oal = tmp_path / "oal.json"
     if not empty_oal.exists():
         empty_oal.write_text('{"tools": {}}', encoding="utf-8")
+    # An explicitly named --db must exist (a missing one is a
+    # CLI error, never a silently absent library); an empty
+    # file is a valid empty database with no tool tables.
+    empty_db = tmp_path / "empty-library.db"
+    if not empty_db.exists():
+        empty_db.touch()
     return [str(nc), "--machine", str(EXAMPLE_MODEL),
-            "--db", str(tmp_path / "no-library.db"),
+            "--db", str(empty_db),
             "--tool-oal-json", str(empty_oal), *extra]
 
 

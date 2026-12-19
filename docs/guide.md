@@ -94,15 +94,18 @@ nccheck: clean.nc
 [PASS] modal: Units, feed scan and spindle/feed caps
 [PASS] spindle-box: Spindle assembly sweep (3D moving obstacle)
 
-verdict: PASS
+verdict: WARN
 ```
 
-注意两件事：结论是 PASS 但退出码路径上有一个 WARN——没有找
+注意两件事：结论是 WARN（有 WARN 或 SKIP 时永不报裸
+PASS，退出码仍为 0）——没有找
 到 Studio 刀具库时，`tool-data` 降级为 WARN「未核实」，**永
 远不会静默放行**；几项检查没有出现在节选里（north-overhang
 等），是因为没给坯料摆放，它们 SKIP 并写明原因（见下节）。
 
-Two things to notice: the verdict is PASS, yet there is a WARN —
+Two things to notice: the verdict is WARN (a run with
+warnings or skips never reports a bare PASS; the exit code
+stays 0) —
 with no Studio library database found, `tool-data` degrades to
 WARN 'unverified'; it **never silently passes**. And several
 checks are missing from this trim (north-overhang and friends)
@@ -161,7 +164,7 @@ nccheck: bad_modal_rpm.nc
 [SKIP] north-overhang: Blank north edge vs north wall
        INFO: no blank placement given (--blank-north or --blank-polygon); north-overhang check skipped
 
-verdict: PASS
+verdict: WARN
 ```
 
 - **页眉**回答"这份结论是谁的"：登记册名与文件、参数所属机
@@ -375,7 +378,7 @@ TL0 series:
   T3: 5.1 mm (2026-12-01 R1)
   T3: 5.22 mm (2026-12-03 R2)
 
-verdict: PASS
+verdict: WARN
 ```
 
 读法：提取计数先行（抽到几条 TL0/G54/PRB/报警）；G54 与

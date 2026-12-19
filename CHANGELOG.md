@@ -1,5 +1,51 @@
 # Changelog / 变更记录
 
+## Unreleased
+
+- **判定诚实化批次**：主轴盒对刀仪判定改用低段足迹耦合
+  （下降段不在禁区上方低位时不再假 FAIL）；刃长下界层
+  （tier 3）在龙门重叠时明示龙门适配未核实 WARN；坐标系
+  核实须首个移动前有实质文件头（孤行/尾部块不再升级
+  严重度，迟到 TOOL/MACHINE/STOCK 块不回溯生效）；刀径
+  未知在行程盒/对刀仪检查内 WARN、全文件无刀号时主轴盒
+  检查 WARN 而非 SKIP；sentinel 量级占位 config 值拒绝
+  加载并点名路径；CLI 路由按已知选项表跳值（`--machine
+  audit` 不再误判子命令）、verdict 区分 FAIL/WARN/SKIP/
+  PASS（退出码不变）、输入文件不可读退出 2；.mks 容器
+  条目/场景深度与节点数设上限、索引块与绘制模式不符
+  WARN 降级；刀库显式 `--db` 不存在退出 2、快照基线限
+  定目录且同日多份报错、重复行 WARN 并确定性取行；插件
+  id 白名单防路径穿越、unit 层递归深合并；runlog 同值
+  读数合并须 session 兼容、无日期读数明示；支持机型列
+  表遇畸形插件大声失败而非静默少列。
+  **Verdict-honesty batch**: spindle-box setter verdicts now
+  couple the low portion of a move to its footprint (a
+  descent that only gets low away from the zone no longer
+  false-fails); the flute-bound tier (tier 3) states
+  gantry-fit unverified as WARN when the gantry overlaps;
+  frame verification requires a substantive header before
+  the first move (a lone or trailing block no longer
+  upgrades severity, and late TOOL/MACHINE/STOCK blocks do
+  not apply retroactively); unknown tool diameter WARNs
+  inside the travel-box and setter-zone checks, and a file
+  with no tool number at all WARNs in the spindle-box check
+  instead of SKIP; sentinel-magnitude placeholder config
+  values are refused at load naming their path; CLI routing
+  skips known option values (`--machine audit` is no longer
+  read as the subcommand), the verdict distinguishes
+  FAIL/WARN/SKIP/PASS (exit code unchanged), and unreadable
+  input files exit 2; .mks containers gain entry/scene
+  depth/node caps, and index-blob or draw-mode mismatches
+  degrade with WARN; an explicit `--db` that does not exist
+  exits 2, snapshot-baseline discovery is directory-scoped
+  with same-date ambiguity an error, and duplicate library
+  rows WARN with a deterministic pick; plugin ids are
+  whitelist-checked against path traversal and the unit
+  layer deep-merges recursively; runlog same-value merging
+  requires session compatibility and undated readings are
+  stated; the supported-model listing fails loudly on a
+  malformed plugin instead of silently omitting a machine.
+
 ## v0.5.2 — 2026-12-19
 
 - **消息/控制台行与安全输入校验（安全面）**：M117/M118 消

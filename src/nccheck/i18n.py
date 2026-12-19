@@ -105,8 +105,13 @@ _EN = {
         "normal for edge-flush work, but confirm the overhang region "
         "is clear",
     "travel.unverified_frame":
-        "no machine header: coordinate frame unverified; box results "
-        "assume plate coordinates (G53 lines converted)",
+        "no substantive machine header before the first move: "
+        "coordinate frame unverified; box results assume plate "
+        "coordinates (G53 lines converted)",
+    "travel.unknown_radius":
+        "{count} move(s) have no known tool diameter, so the disc "
+        "overhang past the travel box could not be judged for them "
+        "(radius not assumed to be zero)",
     # ---- setter zone --------------------------------------------------
     "setter.span": "tool tip at {lo}..{hi} mm above the plate along this move",
     "setter.column_hit":
@@ -119,6 +124,10 @@ _EN = {
     "setter.no_height":
         "tool-tip heights unknown (stock thickness not provided and no "
         "machine-frame Z); zone check skipped",
+    "setter.unknown_radius":
+        "{count} low move(s) have no known tool diameter; the blade "
+        "radius was taken as zero for them, so a disc-edge "
+        "intersection with the setter zone is unverified",
     # ---- Z floor ------------------------------------------------------
     "zfloor.no_stock":
         "stock thickness unknown (no --stock-thickness, no file header, "
@@ -465,6 +474,14 @@ _EN = {
         "T{num}: spindle-box clearance over the tool setter proven by "
         "the flute-length lower bound (tier 3: flute {flute} mm); the "
         "stickout itself is unrecorded",
+    "spindle.gantry_unverified_tier3":
+        "T{num}: spindle-box fit against the gantry profile is "
+        "unverified — only the flute-length lower bound is known "
+        "(tier 3), so the box height band cannot be determined; "
+        "record a measured stickout to settle it",
+    "spindle.unattributed":
+        "{count} motion segment(s) carry no tool number, so the "
+        "spindle-box sweep could not be judged for them",
     # ---- parser / library --------------------------------------------
     "lib.snapshot":
         "repository snapshot {name} (dated {date}; confirmed current baseline)",
@@ -605,6 +622,10 @@ _EN = {
         "all {n} PRB reading(s) fall inside the reachable box in "
         "plate frame",
     "audit.alarm": "alarm event{session_part}: {text}",
+    "audit.undated_tl0":
+        "T{tool}: {count} TL0 reading(s) carry no date; an undated "
+        "reading never wins the latest-reading selection over a "
+        "dated one",
     "audit.anchor_absent":
         "no tl0_anchor recorded in the registry: TL0 values are "
         "consistency-only until a one-tool anchor (tool number, its "
@@ -691,6 +712,15 @@ _EN = {
         "operation '{op}': {count} scene UUID(s) occur more than "
         "once ({uuids}); the first occurrence was joined, so the "
         "geometry may not be the one the operation references",
+    "mks.index_mismatch":
+        "operation '{op}': {count} toolpath node(s) carry an index "
+        "blob that does not describe the stored vertices (count, "
+        "range, or draw mode); those vertices were read in stored "
+        "order, so the geometry may be misaligned",
+    "mks.mode_mismatch":
+        "operation '{op}': {count} toolpath node(s) declare a draw "
+        "mode other than GL_LINES; the vertices were still read as "
+        "consecutive line pairs, so the geometry may be misaligned",
     "mks.zmin_mismatch":
         "operation '{op}': the stored toolpath reaches Z {zmin} mm "
         "but the declared end depth is {depth} mm (difference "
@@ -780,7 +810,9 @@ _ZH = {
     "travel.disc_overhang":
         "刀盘（r={r}）伸出刀心行程盒；齐平加工时属正常，但请确认外伸区域无障碍",
     "travel.unverified_frame":
-        "无机器文件头：坐标系未核实；盒结果按板架坐标处理（G53 行已换算）",
+        "首个移动前无实质机器文件头：坐标系未核实；盒结果按板架坐标处理（G53 行已换算）",
+    "travel.unknown_radius":
+        "{count} 段移动的刀径未知，其刀盘伸出行程盒与否无法判定（半径未按零假设）",
     # ---- setter zone --------------------------------------------------
     "setter.span": "本段刀尖距板面 {lo}..{hi} mm",
     "setter.column_hit":
@@ -789,6 +821,9 @@ _ZH = {
     "setter.zone_hit":
         "{kind}移动使刀刃进入对刀仪避让区，此时{span}（禁区顶 {top} mm + 余量 {margin} mm）",
     "setter.no_height": "刀尖高度未知（未提供坯厚且无机器坐标 Z）；禁区检查跳过",
+    "setter.unknown_radius":
+        "{count} 段低位移动的刀径未知；其刀刃半径按零计，刀盘边缘与对刀仪禁区"
+        "相交与否未核实",
     # ---- Z floor ------------------------------------------------------
     "zfloor.no_stock":
         "坯厚未知（无 --stock-thickness、无文件头、无刀库材料规格）；地板检查跳过",
@@ -1040,6 +1075,11 @@ _ZH = {
     "spindle.bound_proven":
         "T{num}：对刀仪上方的主轴盒间隙已由刃长下界证明（第 3 层：刃长 {flute} mm）；"
         "stickout 本身未记录",
+    "spindle.gantry_unverified_tier3":
+        "T{num}：主轴盒与龙门剖面的适配未核实——只知刃长下界（第 3 层），"
+        "盒高带无法确定；记录实测 stickout 即可定案",
+    "spindle.unattributed":
+        "{count} 段运动没有刀号，其主轴盒扫掠无法判定",
     # ---- parser / library --------------------------------------------
     "lib.snapshot": "仓库快照 {name}（日期 {date}；已确认的现行基线）",
     "lib.live": "应用程序实时数据库，位于 {path}",
@@ -1139,6 +1179,9 @@ _ZH = {
         "登记的盒或 G54 被本次运行证伪",
     "audit.prb_ok": "全部 {n} 条 PRB 读数折算板架后均在可达盒内",
     "audit.alarm": "报警事件{session_part}：{text}",
+    "audit.undated_tl0":
+        "T{tool}：{count} 条 TL0 读数无日期；无日期读数永不压过有日期读数"
+        "成为最新读数",
     "audit.anchor_absent":
         "登记册未记录 tl0_anchor：TL0 目前只能作一致性核对；录入一次单刀"
         "锚点（刀号、其 TL0、其实测 stickout）后才可换算 stickout",
@@ -1203,6 +1246,12 @@ _ZH = {
     "mks.duplicate_uuid":
         "工序「{op}」：{count} 个场景 UUID 重复出现（{uuids}）；"
         "对接取了首个，几何可能不是本工序引用的那份",
+    "mks.index_mismatch":
+        "工序「{op}」：{count} 个刀路节点的索引块与存的顶点对不上"
+        "（数量、范围或绘制模式）；这些顶点按存储序读取，几何可能错位",
+    "mks.mode_mismatch":
+        "工序「{op}」：{count} 个刀路节点声明的绘制模式不是 GL_LINES；"
+        "顶点仍按连续线段对读取，几何可能错位",
     "mks.zmin_mismatch":
         "工序「{op}」：存的刀路到达 Z {zmin} mm，但声明的终深是 {depth} mm"
         "（差 {diff} mm）；以存的几何为准",

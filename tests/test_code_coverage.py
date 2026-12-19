@@ -366,5 +366,7 @@ def test_sentinel_from_data(example_registry):
     assert Registry.from_data(data).load_warnings == []
     data["limits"] = dict(data.get("limits") or {},
                           feed_max=999999999)
-    reg = Registry.from_data(data)
-    assert reg.load_warnings == ["limits.feed_max"]
+    # A sentinel placeholder must not flow into checks: the
+    # config is refused at load, naming the path.
+    with pytest.raises(ValueError, match=r"limits\.feed_max"):
+        Registry.from_data(data)

@@ -24,8 +24,11 @@ is used.
 Exit code is 1 when any check (or audit finding) FAILs, 2 when an
 input is invalid (a non-finite or out-of-range safety value, a
 malformed config/supplement/obstacle declaration, an unusable
-header stock dimension -- the message names the parameter), and
-0 otherwise.
+header stock dimension, an unreadable input file -- the message
+names the parameter), and 0 otherwise. The printed/JSON verdict
+distinguishes FAIL / WARN / SKIP / PASS so a warning-bearing or
+partially-skipped run never reads as a clean pass; the exit code
+stays FAIL-only by design.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ from pathlib import Path
 
 from .checks import Obstacle, Options, run_checks
 from .i18n import resolve_locale, set_locale, t
-from .library import Library, discover_library
+from .library import Library, LibraryError, discover_library
 from .parser import parse_program, scan_declared_machine
 from .plugins import PluginError, resolve_registry
 from .registry import Registry
@@ -167,6 +170,9 @@ def _load_obstacles(args, ap) -> list[Obstacle]:
                     encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
             ap.error(f"--obstacles-json: {exc}")
+        if not isinstance(items, list):
+            ap.error("--obstacles-json: top level must be a JSON "
+                     "array of obstacle objects")
         for j, item in enumerate(items):
             try:
                 obstacles.append(_obstacle(
@@ -276,8 +282,12 @@ def _run_project(args, ap) -> int:
     identity can drive plugin auto-matching."""
     from .mks import (MksError, load_project, project_notes,
                       run_project_checks)
-    source = discover_library(args.db, SEARCH_ROOT)
-    lib = Library(source) if source is not None else None
+    try:
+        source = discover_library(args.db, SEARCH_ROOT)
+        lib = Library(source) if source is not None else None
+    except LibraryError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
     try:
         try:
             project = load_project(Path(args.file))
@@ -310,12 +320,20 @@ def _run_project(args, ap) -> int:
         per_op, consistency = run_project_checks(
             project, reg, lib, opts, placement)
         notes = project_notes(project)
+        if lib is not None:
+            notes = notes + [("WARN", w) for w in lib.warnings]
+    except LibraryError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
     finally:
         if lib is not None:
             lib.close()
 
     failed = consistency.status == "FAIL" or \
         any(verdict == "FAIL" for _op, _r, verdict in per_op)
+    overall_verdict = _verdict(
+        [consistency]
+        + [r for _op, results, _v in per_op for r in results])
     stock_h = project.stock[2] if project.stock else None
     if args.format == "json":
         payload = {
@@ -344,7 +362,7 @@ def _run_project(args, ap) -> int:
                  "verdict": verdict}
                 for op, results, verdict in per_op],
             "tool_consistency": _checks_json([consistency])[0],
-            "verdict": "FAIL" if failed else "PASS",
+            "verdict": overall_verdict,
         }
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
@@ -382,27 +400,74 @@ def _run_project(args, ap) -> int:
         print(t("cli.cross_op_header"))
         _print_results([consistency])
         print()
-        print(t("cli.verdict",
-                verdict='FAIL' if failed else 'PASS'))
+        print(t("cli.verdict", verdict=overall_verdict))
     return 1 if failed else 0
+
+
+# Every option that takes a value, across the file-check and
+# audit parsers. Routing must skip these values: a value that
+# happens to read 'audit' (--machine audit) or
+# '--list-supported' (--db --list-supported) is a value, never
+# a subcommand or a flag.
+_VALUE_OPTIONS = {
+    "--lang", "--config", "--machine", "--units-dir", "--db",
+    "--stock-thickness", "--skin", "--margin", "--blank-north",
+    "--blank-east", "--blank-west", "--blank-polygon",
+    "--min-tool-y", "--obstacle", "--obstacles-json",
+    "--gantry-margin", "--tool-oal-json", "--place-x",
+    "--place-y", "--format", "--tl0-out",
+}
 
 
 def _first_positional(argv: list[str]) -> tuple[int, str] | None:
     """(index, token) of the first bare (non-option) token,
-    skipping the value of a leading --lang; used to spot the
-    'audit' subcommand before the file-check parser sees the
+    skipping the values of known value-taking options (both
+    '--opt value' and '--opt=value' forms) and honouring '--'
+    as the end of options; used to spot the 'audit'
+    subcommand before the file-check parser sees the
     arguments."""
     i = 0
     while i < len(argv):
         tok = argv[i]
-        if tok == "--lang":
+        if tok == "--":
+            return (i + 1, argv[i + 1]) if i + 1 < len(argv) \
+                else None
+        if tok in _VALUE_OPTIONS:
             i += 2
             continue
-        if tok.startswith("-"):
+        if tok.startswith("-") and tok != "-":
             i += 1
             continue
         return i, tok
     return None
+
+
+def _has_flag(argv: list[str], flag: str) -> bool:
+    """True when `flag` appears as an option token (not as an
+    option value, and not after '--')."""
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            return False
+        if tok == flag:
+            return True
+        if tok in _VALUE_OPTIONS:
+            i += 2
+            continue
+        i += 1
+    return False
+
+
+def _verdict(results) -> str:
+    """Aggregate verdict over check results: FAIL > WARN >
+    SKIP > PASS. A run with warnings or skipped checks never
+    reports a bare PASS."""
+    statuses = {r.status for r in results}
+    for status in ("FAIL", "WARN", "SKIP"):
+        if status in statuses:
+            return status
+    return "PASS"
 
 
 def _run_audit_cli(argv: list[str]) -> int:
@@ -446,15 +511,22 @@ def _run_audit_cli(argv: list[str]) -> int:
     tl0_note: str | None = None
     if args.tl0_out:
         if report.stickout is not None:
-            Path(args.tl0_out).write_text(
-                json.dumps(stickout_evidence(report, reg), indent=2,
-                           ensure_ascii=False) + "\n",
-                encoding="utf-8")
+            try:
+                Path(args.tl0_out).write_text(
+                    json.dumps(stickout_evidence(report, reg),
+                               indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+            except OSError as exc:
+                print(f"nccheck: --tl0-out {args.tl0_out}: {exc}",
+                      file=sys.stderr)
+                return 2
             tl0_written = args.tl0_out
         else:
             tl0_note = t("audit.tl0_out_no_anchor")
 
-    verdict = "FAIL" if report.failed else "PASS"
+    verdict = "FAIL" if report.failed else (
+        "WARN" if any(f.severity == "WARN"
+                      for f in report.findings) else "PASS")
     if args.format == "json":
         payload = {
             "file": args.file,
@@ -540,14 +612,19 @@ def _run_list_supported(argv: list[str]) -> int:
     """`nccheck --list-supported`: shipped model plugins grouped
     by vendor, with vendor websites and the thanks-not-endorsement
     disclaimer. No file is checked."""
-    from .supported import list_supported, render_text
+    from .supported import (SupportedError, list_supported,
+                            render_text)
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--lang", default=None)
     pre.add_argument("--format", choices=("text", "json"),
                      default="text")
     pre_args, _ = pre.parse_known_args(argv)
     set_locale(resolve_locale(pre_args.lang))
-    entries = list_supported()
+    try:
+        entries = list_supported()
+    except SupportedError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
     if pre_args.format == "json":
         payload = {
             "supported": [
@@ -567,9 +644,9 @@ def main(argv: list[str] | None = None) -> int:
     # The 'audit' subcommand is routed before the file-check parser:
     # its first positional token decides.
     raw = list(argv) if argv is not None else sys.argv[1:]
-    if "--list-supported" in raw:
-        return _run_list_supported(raw)
     first = _first_positional(raw)
+    if _has_flag(raw, "--list-supported") and first is None:
+        return _run_list_supported(raw)
     if first is not None and first[1] == "audit":
         idx = first[0]
         return _run_audit_cli(raw[:idx] + raw[idx + 1:])
@@ -636,6 +713,8 @@ def main(argv: list[str] | None = None) -> int:
                     help=t("cli.help.list_supported"))
     args = ap.parse_args(argv)
 
+    if args.list_supported:
+        ap.error("--list-supported takes no file argument")
     is_project = Path(args.file).suffix.lower() in (".mks", ".prj")
     if (args.place_x is None) != (args.place_y is None):
         ap.error(t("cli.place_pair_error"))
@@ -644,7 +723,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if is_project:
         return _run_project(args, ap)
-    text = Path(args.file).read_text(encoding="utf-8-sig", errors="replace")
+    try:
+        text = Path(args.file).read_text(encoding="utf-8-sig",
+                                         errors="replace")
+    except OSError as exc:
+        print(f"nccheck: {args.file}: {exc}", file=sys.stderr)
+        return 2
     try:
         reg = _resolve(args, declared=scan_declared_machine(text))
     except PluginError as exc:
@@ -657,8 +741,12 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
 
-    source = discover_library(args.db, SEARCH_ROOT)
-    lib = Library(source) if source is not None else None
+    try:
+        source = discover_library(args.db, SEARCH_ROOT)
+        lib = Library(source) if source is not None else None
+    except LibraryError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
     try:
         try:
             ts, ts_source = _resolve_stock(
@@ -689,6 +777,11 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             ap.error(str(exc))
         results = run_checks(prog, reg, lib, opts)
+        if lib is not None:
+            header_notes = header_notes + lib.warnings
+    except LibraryError as exc:
+        print(f"nccheck: {exc}", file=sys.stderr)
+        return 2
     finally:
         if lib is not None:
             lib.close()
@@ -714,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
                      {"severity": f.severity, "line": f.line,
                       "message": f.message} for f in r.findings]}
                 for r in results],
-            "verdict": "FAIL" if failed else "PASS",
+            "verdict": _verdict(results),
         }
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
@@ -746,8 +839,7 @@ def main(argv: list[str] | None = None) -> int:
                 loc = t("cli.finding_loc", line=f.line) if f.line else ""
                 print(f"       {f.severity}: {f.message}{loc}")
         print()
-        print(t("cli.verdict",
-                verdict='FAIL' if failed else 'PASS'))
+        print(t("cli.verdict", verdict=_verdict(results)))
     return 1 if failed else 0
 
 

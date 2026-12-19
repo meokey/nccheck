@@ -26,6 +26,12 @@ from .plugins import MODELS_DIR
 from .registry import identity_from_block
 
 
+class SupportedError(Exception):
+    """A shipped model plugin is malformed. The listing fails
+    loudly naming the file instead of silently omitting a
+    machine the checker claims to support."""
+
+
 @dataclass(frozen=True)
 class SupportedModel:
     plugin_id: str
@@ -44,15 +50,24 @@ def list_supported(models_dir: Path | None = None) \
     for path in sorted(directory.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SupportedError(
+                f"{path}: cannot read model plugin ({exc})"
+            ) from None
         if not isinstance(data, dict):
-            continue
+            raise SupportedError(
+                f"{path}: model plugin top level must be a JSON "
+                f"object")
         ident = identity_from_block(data.get("machine"))
         if ident.parameter_source != "vendor-published":
+            # The fictional example plugin and any non-vendor
+            # layer are excluded by design, not by accident.
             continue
         if not ident.brand or not ident.model:
-            continue
+            raise SupportedError(
+                f"{path}: vendor-published model plugin must "
+                f"declare brand and model in its 'machine' "
+                f"identity block")
         entries.append(SupportedModel(
             plugin_id=path.stem, brand=ident.brand,
             model_label=ident.label(),

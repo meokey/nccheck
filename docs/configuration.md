@@ -75,11 +75,16 @@ variable; when given, it **replaces** the shipped
 ### 支持的机型 / Supported models
 
 出厂真实机型层如下（`nccheck --list-supported` 同一份列表；
-由插件 metadata 生成，勿手改标记区内内容）。
+由插件 metadata 生成，勿手改标记区内内容）。畸形机型插件
+（JSON 坏、厂商层缺身份）让列表大声失败并点名文件，永不
+静默少列。
 
 The shipped real model layers are listed below (the same list
 `nccheck --list-supported` prints; generated from plugin
-metadata -- do not hand-edit inside the markers).
+metadata -- do not hand-edit inside the markers). A malformed
+model plugin (bad JSON, vendor layer without identity) fails
+the listing loudly naming the file, never silently omitting
+a machine.
 
 <!-- BEGIN GENERATED supported-models -->
 - **Makera** — <https://www.makera.com/>
@@ -186,13 +191,19 @@ overrode).
    error naming the file and the missing sections. The report
    states the standalone binding and the absence of an
    inherited layer.
-5. **覆盖粒度**：加载时按**顶层节**深合并——单机层盖住机
-   型层，同一节内以单机键为准。`extends` 只是解析元数
-   据，永不成为登记册数据。
-   **Override granularity**: loading deep-merges per
-   **top-level section** — the unit layer wins; within a
-   section, the unit's keys win. `extends` is resolution
-   metadata, never registry data.
+5. **覆盖粒度**：加载时**递归**深合并——嵌套 dict 逐键
+   合并到任意深度（单机只改 `north_wall.wire_band` 的一
+   个子键时其余子键保留），标量与列表整块替换。`extends`
+   只是解析元数据，永不成为登记册数据；插件 id 只许字
+   母/数字/点/连字符/下划线，永不是路径（`../` 类 id 拒
+   绝加载）。
+   **Override granularity**: loading deep-merges
+   **recursively** — nested dicts merge key by key at every
+   depth (overriding one sub-key of `north_wall.wire_band`
+   keeps its siblings); scalars and lists replace whole.
+   `extends` is resolution metadata, never registry data; a
+   plugin id is letters/digits/dot/dash/underscore only,
+   never a path (`../`-style ids are refused).
 6. **优先级总序**：命令行选项（如 `--skin`、`--margin`）
    > 单机插件 > 机型插件 > 引擎内默认值（仅限
    `defaults` 里的策略缺省，如留皮 0.3）。
@@ -346,8 +357,11 @@ structure, never its numbers.
 己的库数据库，检查器只读打开（带 WAL 时先复制到临时目录
 打开副本，原文件零改动）。发现顺序：`--db` 指定路径 →
 Studio 标准位置（`%APPDATA%\Roaming\MakeraStudio\
-makera_library.db`）→ 仓库内的日期快照（以最新为准）。报
-告永远注明所用来源。找不到库时涉刀检查降级 WARN「未核
+makera_library.db`）→ 仓库内的日期快照（以最新为准；归
+档/参考目录不参与发现，同日多份基线报错而非任选）。
+显式 `--db` 指向不存在的文件是退出码 2 的错误，永不静
+默当作无库。报告永远注明所用来源，并注明重复刀具/材料
+行（确定性取首行）。找不到库时涉刀检查降级 WARN「未核
 实」，不会静默放行。
 
 **The tool library (read-only, auto-discovered)**: tool and
@@ -357,9 +371,14 @@ temporary copy is opened instead; the original is never
 modified). Discovery: an explicit `--db` path → Studio's
 standard location (`%APPDATA%\Roaming\MakeraStudio\
 makera_library.db`) → a dated snapshot kept in the repository
-(newest wins). Reports always cite the source used. With no
-database, tool-dependent checks degrade to WARN 'unverified'
-— never a silent pass.
+(newest wins; archive/reference directories are excluded
+from discovery, and same-date duplicate baselines are an
+error, not an arbitrary pick). An explicit `--db` naming a
+missing file is an exit-2 error, never a silently absent
+library. Reports always cite the source used and note
+duplicate tool/material rows (first by rowid, deterministic).
+With no database, tool-dependent checks degrade to WARN
+'unverified' — never a silent pass.
 
 **列语义陷阱（务必知道）**：Studio 库的自定义刀表里，
 `cutterDiameter` 存的是**柄径**（¼″ 柄恒 6.35），**切削径
@@ -459,7 +478,8 @@ NaN/Infinity（含 JSON 字面量与 `1e999` 溢出）、负的余量/
 载错误（CLI 退出码 2），绝不静默流入检查——NaN 坯厚曾让
 深切程序静默 PASS。坐标类数值（框架偏移、坯料边、摆放、
 障碍物坐标）只要求有限，负坐标合法。`oal_mm` 与坯厚须
-> 0；上限须 > 0；余量/容差须 ≥ 0。
+> 0；上限须 > 0；余量/容差须 ≥ 0。哨兵量级（>= 1,000,000）
+占位数值同样拒绝加载并点名路径。
 **Numeric validation (v0.5.2)**: every value that can
 move a verdict -- registry sections, the supplement's
 `oal_mm`, CLI float arguments (`--stock-thickness` / `--skin`
@@ -475,7 +495,9 @@ once read a deep cut as a silent PASS. Coordinate-like values
 (frame offsets, blank edges, placement, obstacle coordinates)
 need only be finite; negative coordinates are legitimate.
 `oal_mm` and stock thickness must be > 0; caps > 0;
-margins/tolerances >= 0.
+margins/tolerances >= 0. Sentinel-magnitude placeholder
+values (>= 1,000,000) are likewise refused at load naming
+their path.
 
 ## 旧版单文件配置 / Legacy single-file configs
 

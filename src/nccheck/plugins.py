@@ -12,8 +12,8 @@ the engine or an existing config:
   ``extends: "<model plugin id>"``, and only the fields that
   differ from the model layer (measured values, the TL0 anchor,
   private thresholds). Loading deep-merges the unit layer over
-  the model layer per top-level section (within a section, the
-  unit's keys win).
+  the model layer recursively (nested dicts merge key by key at
+  every depth; scalars and lists replace whole).
 
 Binding rules for a unit plugin:
 
@@ -53,6 +53,7 @@ partially.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from .parser import DeclaredMachine
@@ -125,20 +126,33 @@ def _require_sections(data: dict, path: Path, context: str) -> None:
 
 
 def _merge(base: dict, over: dict) -> dict:
-    """Deep-merge the unit layer over the model layer: per
-    top-level section; within a section the unit's keys win.
-    ``extends`` is resolution metadata, never registry data."""
+    """Deep-merge the unit layer over the model layer,
+    recursively: nested dicts merge key by key at every depth
+    (a unit overriding one sub-key of e.g. north_wall.wire_band
+    or limits.axis_feed_max keeps the sibling sub-keys), while
+    scalars and lists replace whole. ``extends`` is resolution
+    metadata, never registry data."""
     merged = dict(base)
     for key, value in over.items():
         if key == "extends":
             continue
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            sub = dict(merged[key])
-            sub.update(value)
-            merged[key] = sub
+            merged[key] = _merge(merged[key], value)
         else:
             merged[key] = value
     return merged
+
+
+# A plugin id is a file stem, never a path: letters, digits,
+# dot, dash, underscore, no leading dot and no ".." -- an
+# extends/selection id containing a separator must not escape
+# the models/units directories it is resolved against.
+_PLUGIN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _valid_plugin_id(plugin_id: str) -> bool:
+    return bool(_PLUGIN_ID_RE.fullmatch(plugin_id)) \
+        and ".." not in plugin_id
 
 
 def _scan(directory: Path | None) -> list[tuple[str, Path]]:
@@ -214,6 +228,8 @@ def _model_registry(path: Path) -> Registry:
 
 def _find_model(model_id: str,
                 model_dirs: list[Path]) -> Path | None:
+    if not _valid_plugin_id(model_id):
+        return None
     for d in model_dirs:
         cand = d / f"{model_id}.json"
         if cand.is_file():
@@ -237,6 +253,11 @@ def _unit_registry(path: Path, model_dirs: list[Path]) -> Registry:
     extends = data.get("extends")
     if extends:
         model_id = str(extends)
+        if not _valid_plugin_id(model_id):
+            raise PluginError(
+                f"{path}: unit plugin extends {model_id!r}, which "
+                f"is not a valid plugin id (letters, digits, dot, "
+                f"dash, underscore; never a path)")
         model_path = _find_model(model_id, model_dirs)
         if model_path is None:
             raise PluginError(
@@ -343,6 +364,11 @@ def resolve_registry(selection: str | None = None, *,
         if sel.is_file():
             return load_config_path(sel, model_dirs=base_model_dirs)
         udirs = units_dirs(units_dir)
+        if not _valid_plugin_id(selection):
+            raise PluginError(
+                f"no machine plugin or config file named "
+                f"'{selection}' (a plugin id is never a path; "
+                f"pass an existing file path to load by path)")
         for d in udirs:
             cand = d / f"{selection}.json"
             if cand.is_file():

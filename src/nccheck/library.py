@@ -27,11 +27,24 @@ import sqlite3
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from .i18n import t
 
 DB_BASENAME = "makera_library.db"
-SNAPSHOT_RE = re.compile(r"makera_library_(\d{4}-\d{2}-\d{2})\.db$")
+SNAPSHOT_RE = re.compile(r"makera_library_(\d{4}-\d{2}-\d{2})\.db")
+# Directory names never searched for a snapshot baseline: an
+# archived or reference copy with a newer filename date must
+# not hijack the confirmed current baseline.
+_SNAPSHOT_SKIP_DIRS = {"references", "hidden_files", "archive",
+                       "archives", ".git", "__pycache__"}
+
+
+class LibraryError(Exception):
+    """The tool library cannot be used as named (explicit path
+    missing, ambiguous snapshot baseline, unreadable database).
+    The CLI prints it and exits 2; a silently absent library
+    would downgrade every tool verdict without saying why."""
 
 
 @dataclass
@@ -76,27 +89,43 @@ def _app_data_candidates() -> list[Path]:
 def _snapshot_candidates(search_root: Path) -> list[tuple[str, Path]]:
     found = []
     for p in search_root.rglob("makera_library*.db"):
-        m = SNAPSHOT_RE.search(p.name)
+        if _SNAPSHOT_SKIP_DIRS & set(
+                p.relative_to(search_root).parts[:-1]):
+            continue
+        m = SNAPSHOT_RE.fullmatch(p.name)
         if m:
             found.append((m.group(1), p))
         elif p.name == DB_BASENAME:
             found.append(("0000-00-00", p))
-    return sorted(found, reverse=True)
+    return sorted(found, key=lambda e: (e[0], str(e[1])),
+                  reverse=True)
 
 
 def discover_library(explicit: str | None,
                      search_root: Path) -> LibrarySource | None:
     if explicit:
         p = Path(explicit)
-        return LibrarySource("explicit", p) if p.is_file() else None
+        if not p.is_file():
+            raise LibraryError(
+                f"--db {explicit}: no such file (an explicitly "
+                f"named library is never silently dropped)")
+        return LibrarySource("explicit", p)
     for cand in _app_data_candidates():
         if cand.is_file():
             return LibrarySource("live", cand)
     snaps = _snapshot_candidates(search_root)
     if snaps:
-        date, path = snaps[0]
-        return LibrarySource("snapshot", path,
-                             None if date == "0000-00-00" else date)
+        date = snaps[0][0]
+        newest = [p for d, p in snaps if d == date]
+        if len(newest) > 1:
+            raise LibraryError(
+                "ambiguous library snapshot baseline: "
+                + ", ".join(str(p) for p in newest)
+                + f" share the newest date {date}; keep one "
+                  "baseline or pass --db explicitly")
+        return LibrarySource(
+            "snapshot", newest[0],
+            None if date == "0000-00-00" else date)
     return None
 
 
@@ -105,6 +134,12 @@ class Library:
 
     def __init__(self, source: LibrarySource):
         self.source = source
+        # Non-fatal data problems found while querying (e.g.
+        # duplicate cutter rows); the CLI surfaces them as
+        # report notes so a verdict never rests on an
+        # arbitrarily picked row in silence.
+        self.warnings: list[str] = []
+        self._warned: set[str] = set()
         self._extra_cols: dict[str, list[str]] = {}
         self._tmpdir: tempfile.TemporaryDirectory | None = None
         src = source.path
@@ -119,8 +154,15 @@ class Library:
                 if side.exists():
                     shutil.copy2(side, tmp / (src.name + suffix))
             target = tmp / src.name
-        uri = f"file:{target}?mode=ro"
-        self._conn = sqlite3.connect(uri, uri=True)
+        # Quote the path: a '?' or '#' in a directory name must
+        # not truncate the URI or inject query parameters.
+        uri = f"file:{quote(str(target))}?mode=ro"
+        try:
+            self._conn = sqlite3.connect(uri, uri=True)
+        except sqlite3.Error as exc:
+            raise LibraryError(
+                f"cannot open library database {src}: {exc}"
+            ) from None
         self._conn.row_factory = sqlite3.Row
         # Optional geometry columns differ between database generations;
         # detect them once so queries only name columns that exist.
@@ -150,12 +192,23 @@ class Library:
         self.close()
 
     # -- tools ---------------------------------------------------------
+    def _warn_once(self, message: str) -> None:
+        if message not in self._warned:
+            self._warned.add(message)
+            self.warnings.append(message)
+
     def _tool_query(self, table: str, where: str, params: tuple):
         extra = self._extra_cols.get(table, [])
         cols = ", ".join(["cutterNumber", "cutterName", "cutterDiameter",
                           "cutterTipDiameter", *extra])
-        return self._one(
-            f"SELECT {cols} FROM {table} WHERE {where}", params)
+        rows = self._all(
+            f"SELECT {cols} FROM {table} WHERE {where} "
+            f"ORDER BY rowid LIMIT 2", params)
+        if len(rows) > 1:
+            self._warn_once(
+                f"library table {table} has duplicate rows for "
+                f"{where} {params}; the first by rowid was used")
+        return rows[0] if rows else None
 
     def _record(self, table: str, row) -> ToolRecord:
         if table == "t_CustomCutterList":
@@ -204,20 +257,40 @@ class Library:
     # -- materials -----------------------------------------------------
     def material_spec(self, name: str) -> dict | None:
         for table in ("t_CustomerMaterialSpecs", "t_MaterialSpecs"):
-            row = self._one(
+            rows = self._all(
                 f"SELECT materialName, length, width, height FROM {table} "
-                "WHERE materialName = ?", (name,))
+                "WHERE materialName = ? ORDER BY rowid LIMIT 2",
+                (name,))
+            if len(rows) > 1:
+                self._warn_once(
+                    f"library table {table} has duplicate rows "
+                    f"for material {name!r}; the first by rowid "
+                    f"was used")
+            row = rows[0] if rows else None
             if row is not None:
                 return {"name": row["materialName"],
                         "length": row["length"], "width": row["width"],
                         "height": row["height"], "source_table": table}
         return None
 
-    def _one(self, sql: str, params: tuple) -> sqlite3.Row | None:
+    def _all(self, sql: str, params: tuple) -> list:
         try:
-            return self._conn.execute(sql, params).fetchone()
-        except sqlite3.Error:
-            return None
+            return self._conn.execute(sql, params).fetchall()
+        except sqlite3.Error as exc:
+            # A table/column this database generation does not
+            # carry is "not recorded"; anything else (corrupt
+            # file, I/O error) is a broken library, reported
+            # as such instead of masquerading as "not found".
+            if "no such table" in str(exc) or \
+                    "no such column" in str(exc):
+                return []
+            raise LibraryError(
+                f"library database {self.source.path}: {exc}"
+            ) from None
+
+    def _one(self, sql: str, params: tuple) -> sqlite3.Row | None:
+        rows = self._all(sql, params)
+        return rows[0] if rows else None
 
 
 def _positive(value) -> float | None:
