@@ -108,6 +108,23 @@ MODELED_M = frozenset({
 # ionizer on/off (accessory output toggle, as documented by
 # the comment in files that use it).
 WHITELIST_M = frozenset({0.0, 1.0, 7.0, 8.0, 9.0, 331.4, 332.4})
+# Known-but-divergent M codes (Makera dialect observations):
+# codes whose machine-side behaviour is known to diverge from
+# what the file appears to ask for -- silent no-ops, a parameter
+# applied to the wrong axis, override values the firmware
+# clamps, an output whose label and function disagree. The
+# parser records a fact per occurrence; the modal check judges
+# them (gated on the registry identity, since the observations
+# are dialect-specific) and suppresses the generic unmodeled
+# warning for codes it handled. On any other dialect these
+# codes stay unmodeled and warn as such.
+DIVERGENT_M = frozenset({
+    220.0, 223.0, 331.3, 332.3, 490.4, 490.5, 801.0})
+
+
+def _is_divergent_m(value: float) -> bool:
+    # M496 and its dotted forms carry the A/B parameters.
+    return value in DIVERGENT_M or 496.0 <= value < 497.0
 
 
 def _code_label(letter: str, value: float) -> str:
@@ -307,6 +324,13 @@ class Program:
     segments: list[Segment] = field(default_factory=list)
     tools: dict[int, ToolHeader] = field(default_factory=dict)
     stock: dict[str, float] | None = None  # length/width/height from header
+    # Named error when a STOCK header declares a dimension that is
+    # present but unusable (unparseable, non-finite, or <= 0): the
+    # stock is then dropped (stock is None) so no check consumes
+    # it, and the CLI refuses the file (exit 2) naming the
+    # parameter -- a NaN height would otherwise falsify every
+    # height comparison into a silent pass.
+    header_stock_error: str | None = None
     machine: DeclaredMachine | None = None  # MACHINE header line
     material_name: str | None = None
     unit_header: str | None = None
@@ -359,8 +383,10 @@ class Program:
     # Modal events in program order, for the spindle-state checks:
     # dicts with kind ('spindle_start', 'spindle_stop',
     # 'tool_change', 'laser_enter', 'laser_exit', 's_word',
-    # 'program_end'), line, and the state in effect (tool,
-    # spindle_on, laser_mode, rpm where relevant).
+    # 'program_end', 'message'), line, and the state in effect
+    # (tool, spindle_on, laser_mode, rpm where relevant). A
+    # 'message' event records an M117/M118 line, whose text is
+    # never word-parsed.
     modal_events: list[dict] = field(default_factory=list)
     # State at end of file (after the last line).
     end_spindle_on: bool = False
@@ -402,6 +428,12 @@ class Program:
     # false premise (a coordinate switch or a self-motion macro
     # changes what every later line means).
     unmodeled_codes: dict[str, dict] = field(default_factory=dict)
+    # Known-but-divergent code occurrences (see DIVERGENT_M):
+    # dicts with code label, line, and the parameter words the
+    # divergence judgement needs (S for overrides, A/B for
+    # M496). Recorded for every dialect; judged only where the
+    # registry identity matches the dialect observed.
+    divergent_facts: list[dict] = field(default_factory=list)
     # First line carrying a coordinate-system-changing code the
     # checker does not apply (G55-G59 switch, G92/G10 offset):
     # position-dependent verdicts from there on rest on an origin
@@ -492,21 +524,29 @@ def _parse_header_line(line: str, prog: Program) -> None:
 
     def f(key):
         try:
-            return float(kv[key])
+            value = float(kv[key])
         except (KeyError, ValueError):
             return None
+        # A non-finite header number (height=nan, diameter=inf)
+        # is not a measurement; read it as absent, never let it
+        # into a comparison. STOCK dimensions are stricter (see
+        # below): present-but-unusable there is a named error.
+        return value if math.isfinite(value) else None
+
+    def positive(key):
+        value = f(key)
+        return value if value is not None and value > 0 else None
 
     if kind == "TOOL":
         num = f("number")
-        stick = f("sticklength")
         th = ToolHeader(
             number=int(num) if num is not None else None,
             name=kv.get("name"),
-            diameter=f("diameter"),
-            tip_diameter=f("tipdiameter"),
-            handle_diameter=f("handlediameter"),
-            flute_length=f("flutelength"),
-            stickout=stick if stick and stick > 0 else None,
+            diameter=positive("diameter"),
+            tip_diameter=positive("tipdiameter"),
+            handle_diameter=positive("handlediameter"),
+            flute_length=positive("flutelength"),
+            stickout=positive("sticklength"),
             tool_id=kv.get("id") or None,
         )
         if th.number is not None:
@@ -515,11 +555,20 @@ def _parse_header_line(line: str, prog: Program) -> None:
         prog.machine = declared_machine_nc(kv.get("id"),
                                            kv.get("name"))
     elif kind == "STOCK":
-        prog.stock = {
-            "length": f("length"),
-            "width": f("width"),
-            "height": f("height"),
-        }
+        stock = {}
+        for dim in ("length", "width", "height"):
+            if dim not in kv:
+                stock[dim] = None
+                continue
+            value = positive(dim)
+            if value is None:
+                prog.header_stock_error = (
+                    f"header STOCK {dim} must be a finite number "
+                    f"> 0, got {kv[dim]!r}")
+                prog.stock = None
+                return
+            stock[dim] = value
+        prog.stock = stock
     elif kind == "MATERIAL":
         prog.material_name = kv.get("name3") or kv.get("name1")
     elif kind == "UNIT":
@@ -685,6 +734,22 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 prog.console_directives.append((line_no, label))
         if not code_stripped:
             continue
+        # Message lines (M117/M118) and console $-directive lines
+        # are never word-parsed: their text is operator/console
+        # payload, and coordinate-shaped words in it (an
+        # "M117 X200 Y200 T9 F9999" reminder, a "$J=G91 X50"
+        # jog) must not move the modal position, feed, or pending
+        # tool the checks judge later lines against. The message
+        # is recorded as an event; the directive was already
+        # recorded above for the line-hygiene warning.
+        if MESSAGE_RE.search(code_stripped):
+            prog.modal_events.append(
+                {"kind": "message", "line": line_no, "tool": tool,
+                 "spindle_on": spindle_on,
+                 "laser_mode": laser_mode_state})
+            continue
+        if code_stripped.startswith("$"):
+            continue
         words: dict[str, list[float]] = {}
         for letter, value in WORD_RE.findall(code):
             words.setdefault(letter.upper(), []).append(float(value))
@@ -734,6 +799,15 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                                    if axis in words else None)
                             for axis in ("X", "Y", "Z")}
             for mv in mvals:
+                if _is_divergent_m(mv):
+                    prog.divergent_facts.append({
+                        "code": _code_label("M", mv),
+                        "value": mv,
+                        "line": line_no,
+                        "s": words["S"][-1] if "S" in words else None,
+                        "a": words["A"][-1] if "A" in words else None,
+                        "b": words["B"][-1] if "B" in words else None,
+                    })
                 if mv in MODELED_M or mv in WHITELIST_M:
                     continue
                 _unmodeled(_code_label("M", mv))
@@ -756,7 +830,15 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 {"kind": "laser_exit", "line": line_no,
                  "tool": tool, "spindle_on": spindle_on,
                  "laser_mode": False})
-        if "S" in words:
+        # An S word sharing a block with an override/output code
+        # (M220/M223 percent, M801 output level) is that code's
+        # parameter, not a spindle speed; it must not enter the
+        # modal rpm or the spindle-cap maximum. A block that
+        # also starts the spindle keeps the rpm reading.
+        s_is_parameter = (
+            any(mv in (220.0, 223.0, 801.0) for mv in mvals)
+            and not any(mv in (3.0, 4.0) for mv in mvals))
+        if "S" in words and not s_is_parameter:
             rpm = words["S"][-1]
             prog.modal_events.append(
                 {"kind": "s_word", "line": line_no, "tool": tool,
@@ -869,6 +951,13 @@ def parse_program(text: str, g54_offset: tuple[float, float],
 
         if is_probe:
             emit(line_no, "probe", nx, ny, nz, nzh)
+        elif 28.0 in gvals or 30.0 in gvals:
+            # The G28/G30 intermediate point is traversed at rapid
+            # rate whatever the modal motion mode says; recording
+            # it as a feed (or arc) segment would feed plunge and
+            # spindle-off judgements a cutting move that never
+            # happens.
+            emit(line_no, "rapid", nx, ny, nz, nzh)
         elif motion_mode in (2, 3):
             cw = motion_mode == 2
             if "I" in words or "J" in words:

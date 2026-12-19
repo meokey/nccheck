@@ -449,6 +449,34 @@ closed), a match is accepted with the derived value winning —
 and serves as a fallback only when `centre` or
 `zone_half_size` is missing.
 
+**数值校验（v0.5.2 起）**：所有能左右结论的数值——登记册各
+节、总长补充文件的 `oal_mm`、CLI 浮点参数（`--stock-
+thickness`/`--skin`/`--margin`/`--gantry-margin`、障碍物与
+坯料多边形）、表头 `STOCK` 尺寸——过同一道有限/范围门：
+NaN/Infinity（含 JSON 字面量与 `1e999` 溢出）、负的余量/
+容差/上限、倒置的区间（可达盒、障碍物足迹、setter 区）、
+未按 z 严格递增排序的 `points_z_width`，都是点名参数的加
+载错误（CLI 退出码 2），绝不静默流入检查——NaN 坯厚曾让
+深切程序静默 PASS。坐标类数值（框架偏移、坯料边、摆放、
+障碍物坐标）只要求有限，负坐标合法。`oal_mm` 与坯厚须
+> 0；上限须 > 0；余量/容差须 ≥ 0。
+**Numeric validation (v0.5.2)**: every value that can
+move a verdict -- registry sections, the supplement's
+`oal_mm`, CLI float arguments (`--stock-thickness` / `--skin`
+/ `--margin` / `--gantry-margin`, obstacles, the blank
+polygon), header `STOCK` dimensions -- passes one
+finite/range gate: NaN/Infinity (JSON literals and `1e999`
+overflow included), negative margins/tolerances/caps,
+inverted intervals (reachable box, obstacle footprint,
+setter zone), and `points_z_width` not sorted by strictly
+increasing z are load errors naming the parameter (CLI exit
+2), never silently fed to the checks -- a NaN stock thickness
+once read a deep cut as a silent PASS. Coordinate-like values
+(frame offsets, blank edges, placement, obstacle coordinates)
+need only be finite; negative coordinates are legitimate.
+`oal_mm` and stock thickness must be > 0; caps > 0;
+margins/tolerances >= 0.
+
 ## 旧版单文件配置 / Legacy single-file configs
 
 插件之前的单文件登记册（`machine.example.json` 式）按路径

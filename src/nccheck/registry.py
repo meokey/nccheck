@@ -9,9 +9,10 @@ so editing the raw data automatically moves the zones.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .validate import loads_json, require_finite, require_interval
 
 # Tolerance (mm) when validating a legacy stored setter zone_rect
 # against the derived zone: recorded rectangles were rounded to
@@ -50,6 +51,20 @@ def sentinel_warnings(data, path: str = "") -> list[str]:
     return hits
 
 
+def _zone_rect(legacy) -> tuple[float, float, float, float]:
+    """A stored setter zone_rect as (xmin, ymin, xmax, ymax),
+    each side a finite, non-inverted interval."""
+    try:
+        xmin, ymin, xmax, ymax = legacy
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"setter.zone_rect must be [xmin, ymin, xmax, ymax], "
+            f"got {legacy!r}") from None
+    x0, x1 = require_interval("setter.zone_rect x", (xmin, xmax))
+    y0, y1 = require_interval("setter.zone_rect y", (ymin, ymax))
+    return x0, y0, x1, y1
+
+
 def _setter_zone(st: dict) -> tuple[float, float, float, float]:
     """Derive the tool-setter avoidance zone (xmin, ymin, xmax, ymax)
     from the raw setter data: centre ± zone_half_size.
@@ -65,11 +80,12 @@ def _setter_zone(st: dict) -> tuple[float, float, float, float]:
     half = st.get("zone_half_size")
     legacy = st.get("zone_rect")
     if centre is not None and half is not None:
-        cx, cy = (float(v) for v in centre)
-        h = float(half)
+        cx = require_finite("setter.centre[0]", centre[0])
+        cy = require_finite("setter.centre[1]", centre[1])
+        h = require_finite("setter.zone_half_size", half, minimum=0.0)
         derived = (cx - h, cy - h, cx + h, cy + h)
         if legacy is not None:
-            stored = tuple(float(v) for v in legacy)
+            stored = _zone_rect(legacy)
             if len(stored) != 4 or any(
                     abs(a - b) > _ZONE_RECT_TOL
                     for a, b in zip(derived, stored)):
@@ -81,7 +97,7 @@ def _setter_zone(st: dict) -> tuple[float, float, float, float]:
                     f"setter data, never stored")
         return derived
     if legacy is not None:
-        return tuple(float(v) for v in legacy)
+        return _zone_rect(legacy)
     raise ValueError(
         "setter config must provide centre and zone_half_size (the "
         "avoidance zone is derived from them); a legacy zone_rect is "
@@ -205,10 +221,39 @@ class Tl0Anchor:
     tool_number: int
     tl0: float
     stickout_mm: float
+    # Datum shifts (re-anchoring) segment the TL0 scale by date:
+    # valid_from is the first date this anchor applies to (None =
+    # applies to all dates); history holds superseded anchors,
+    # each with its own valid_from, for auditing older runlogs.
+    valid_from: str | None = None
+    history: tuple["Tl0Anchor", ...] = ()
 
     @property
     def offset(self) -> float:
         return self.stickout_mm - self.tl0
+
+    def for_date(self, date: str | None) -> "Tl0Anchor":
+        """Anchor in force on `date` (ISO); undated readings and
+        dates before every recorded anchor use the current one."""
+        if not date:
+            return self
+        candidates = [a for a in (*self.history, self)
+                      if a.valid_from and a.valid_from <= date]
+        if not candidates:
+            return self
+        return max(candidates, key=lambda a: a.valid_from)
+
+
+def _tl0_anchor(ta: dict) -> Tl0Anchor:
+    return Tl0Anchor(
+        tool_number=int(require_finite(
+            "tl0_anchor.tool_number", ta["tool_number"], minimum=0.0)),
+        tl0=require_finite("tl0_anchor.tl0", ta["tl0"]),
+        stickout_mm=require_finite(
+            "tl0_anchor.stickout_mm", ta["stickout_mm"],
+            minimum=0.0, exclusive=True),
+        valid_from=ta.get("valid_from"),
+        history=tuple(_tl0_anchor(h) for h in ta.get("history", [])))
 
 
 @dataclass
@@ -356,7 +401,16 @@ class Registry:
     def from_data(cls, data: dict) -> "Registry":
         """Build a registry from an already-parsed config mapping
         (a plain registry file's content, or a plugin chain merged
-        by the resolver in plugins.py)."""
+        by the resolver in plugins.py).
+
+        Every numeric value passes the finite/range gate
+        (validate.require_finite): a NaN, a negative margin, an
+        inverted box, or unsorted profile points are load errors
+        naming the parameter, because each would otherwise
+        silently falsify the comparisons that judge a program.
+        Coordinate-like values (frame offsets, centres, warn
+        lines) need only be finite -- negative coordinates are
+        legitimate."""
         d = data.get("defaults", {})
         nw = data["north_wall"]
         st = data["setter"]
@@ -369,20 +423,60 @@ class Registry:
                 "*_published forms); omit a cap the vendor does "
                 "not publish instead of guessing one")
 
+        def num(name, value, minimum=None, exclusive=False):
+            return require_finite(name, value, minimum=minimum,
+                                  exclusive=exclusive)
+
+        def opt(section, key, name, minimum=None, exclusive=False):
+            """Optional numeric config value; None when absent."""
+            if key not in section or section[key] is None:
+                return None
+            return num(name, section[key], minimum, exclusive)
+
         def _cap(*keys: str) -> float | None:
             """First declared cap among keys; None when the config
             declares none (unknown cap, reported as such by the
-            modal check). A declared non-numeric value is a clear
-            load error naming the key, never a bare KeyError."""
+            modal check). A declared cap must be a finite number
+            > 0: a NaN or negative cap would silently disable or
+            invert the speed check."""
             for key in keys:
                 if key in lim and lim[key] is not None:
-                    try:
-                        return float(lim[key])
-                    except (TypeError, ValueError):
-                        raise ValueError(
-                            f"limits.{key} must be a number, got "
-                            f"{lim[key]!r}") from None
+                    return num(f"limits.{key}", lim[key],
+                               minimum=0.0, exclusive=True)
             return None
+
+        def _profile_points(raw):
+            pts = []
+            for i, pair in enumerate(raw or []):
+                name = f"gantry_profile.points_z_width[{i}]"
+                try:
+                    z_raw, w_raw = pair
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"{name} must be a [z, width] pair, got "
+                        f"{pair!r}") from None
+                z = num(f"{name}[0] (z)", z_raw)
+                w = num(f"{name}[1] (width)", w_raw, minimum=0.0)
+                if pts and z <= pts[-1][0]:
+                    raise ValueError(
+                        f"gantry_profile.points_z_width must be "
+                        f"sorted by strictly increasing z; "
+                        f"{name} has z={z:g} after z={pts[-1][0]:g}")
+                pts.append((z, w))
+            return tuple(pts)
+
+        def _line_length_max():
+            if "line_length_max" not in lim:
+                return None
+            value = num("limits.line_length_max",
+                        lim["line_length_max"],
+                        minimum=0.0, exclusive=True)
+            if value != int(value):
+                raise ValueError(
+                    f"limits.line_length_max must be a whole "
+                    f"number of bytes, got {value:g}")
+            return int(value)
+
         gp = data.get("gantry_profile", {})
         sb = data.get("spindle_box", {})
         gs = data.get("gantry_station", {})
@@ -390,77 +484,121 @@ class Registry:
         mi = data.get("machine", {})
         ra = data.get("runlog_audit", {})
         ta = data.get("tl0_anchor")
+        box = data["reachable_box_plate"]
+        offset = fr["g54_offset_plate_minus_machine"]
 
         return cls(
             name=data.get("machine_name", "(unnamed)"),
             identity=identity_from_block(mi),
-            box_x=tuple(data["reachable_box_plate"]["x"]),
-            box_y=tuple(data["reachable_box_plate"]["y"]),
-            north_D=float(nw["D"]),
-            wire_band_x_min=float(nw["wire_band"]["x_min"]),
-            wire_band_D=float(nw["wire_band"]["D"]),
+            box_x=require_interval("reachable_box_plate.x",
+                                   box["x"]),
+            box_y=require_interval("reachable_box_plate.y",
+                                   box["y"]),
+            north_D=num("north_wall.D", nw["D"], minimum=0.0),
+            wire_band_x_min=num("north_wall.wire_band.x_min",
+                                nw["wire_band"]["x_min"]),
+            wire_band_D=num("north_wall.wire_band.D",
+                            nw["wire_band"]["D"], minimum=0.0),
             setter_zone=_setter_zone(st),
-            setter_top_height=float(st["top_height"]),
-            g54_offset=tuple(
-                float(v) for v in fr["g54_offset_plate_minus_machine"]),
-            plate_top_machine_z=float(fr["plate_top_machine_z"]),
+            setter_top_height=num("setter.top_height",
+                                  st["top_height"], minimum=0.0),
+            g54_offset=(
+                num("frames.g54_offset_plate_minus_machine[0]",
+                    offset[0]),
+                num("frames.g54_offset_plate_minus_machine[1]",
+                    offset[1])),
+            plate_top_machine_z=num("frames.plate_top_machine_z",
+                                    fr["plate_top_machine_z"]),
             spindle_rpm_max=_cap("spindle_rpm_max",
                                  "spindle_rpm_max_published"),
             feed_max=_cap("feed_max", "feed_max_published"),
             spindle_rpm_published=_cap("spindle_rpm_max_published"),
             feed_max_published=_cap("feed_max_published"),
             feed_firmware_clamp=_cap("feed_firmware_clamp"),
-            axis_feed_max={str(k).lower(): float(v)
-                           for k, v in lim["axis_feed_max"].items()}
+            axis_feed_max={
+                str(k).lower(): num(
+                    f"limits.axis_feed_max.{k}", v,
+                    minimum=0.0, exclusive=True)
+                for k, v in lim["axis_feed_max"].items()}
             if isinstance(lim.get("axis_feed_max"), dict) else None,
-            line_length_max=int(lim["line_length_max"])
-            if "line_length_max" in lim else None,
-            plunge_feed_ratio=float(d.get("plunge_feed_ratio", 2.0)),
-            plunge_feed_warn=float(d["plunge_feed_warn"])
-            if "plunge_feed_warn" in d else None,
-            probe_feed_warn=float(d.get("probe_feed_warn", 300.0)),
+            line_length_max=_line_length_max(),
+            plunge_feed_ratio=num(
+                "defaults.plunge_feed_ratio",
+                d.get("plunge_feed_ratio", 2.0),
+                minimum=0.0, exclusive=True),
+            plunge_feed_warn=opt(d, "plunge_feed_warn",
+                                 "defaults.plunge_feed_warn",
+                                 minimum=0.0),
+            probe_feed_warn=num(
+                "defaults.probe_feed_warn",
+                d.get("probe_feed_warn", 300.0), minimum=0.0),
             no_tool_declaration_severity=(
                 "INFO" if str(d.get(
                     "no_tool_declaration_severity", "warn")
                 ).strip().lower() == "info" else "WARN"),
-            arc_radius_tolerance=float(
-                d.get("arc_radius_tolerance_mm", 0.1)),
+            arc_radius_tolerance=num(
+                "defaults.arc_radius_tolerance_mm",
+                d.get("arc_radius_tolerance_mm", 0.1), minimum=0.0),
             load_warnings=sentinel_warnings(data),
-            skin_allowance=float(d.get("skin_allowance", 0.3)),
-            setter_margin=float(d.get("setter_margin", 0.0)),
-            diameter_tolerance=float(d.get("diameter_tolerance", 0.02)),
-            north_warn_band=float(d.get("north_warn_band", 5.0)),
-            stock_thickness_tolerance=float(
-                d.get("stock_thickness_tolerance", 0.05)),
-            setter_centre=tuple(float(v) for v in st["centre"])
+            skin_allowance=num("defaults.skin_allowance",
+                               d.get("skin_allowance", 0.3),
+                               minimum=0.0),
+            setter_margin=num("defaults.setter_margin",
+                              d.get("setter_margin", 0.0),
+                              minimum=0.0),
+            diameter_tolerance=num(
+                "defaults.diameter_tolerance",
+                d.get("diameter_tolerance", 0.02), minimum=0.0),
+            north_warn_band=num("defaults.north_warn_band",
+                                d.get("north_warn_band", 5.0),
+                                minimum=0.0),
+            stock_thickness_tolerance=num(
+                "defaults.stock_thickness_tolerance",
+                d.get("stock_thickness_tolerance", 0.05),
+                minimum=0.0),
+            setter_centre=(
+                num("setter.centre[0]", st["centre"][0]),
+                num("setter.centre[1]", st["centre"][1]))
             if "centre" in st else None,
-            setter_column_radius=float(st["column_radius"])
-            if "column_radius" in st else None,
-            profile_points=tuple(
-                (float(z), float(w))
-                for z, w in gp.get("points_z_width", [])),
-            profile_centre_x=float(gp["axis_centre_x"])
-            if "axis_centre_x" in gp else None,
-            profile_east_warn_x=float(gp["east_warn_line_x"])
-            if "east_warn_line_x" in gp else None,
-            gantry_margin=float(d.get("gantry_margin", 0.0)),
-            spindle_box=(float(sb["x"]), float(sb["y"]),
-                         float(sb["height"])) if sb else None,
-            axis_south_of_beam=float(gs["axis_south_of_beam_face"])
-            if "axis_south_of_beam_face" in gs else None,
-            beam_band_depth=float(gs["beam_band_depth"])
-            if "beam_band_depth" in gs else None,
-            collar_tail=float(so["collar_tail_mm"])
-            if "collar_tail_mm" in so else None,
-            stickout_estimate_tolerance=float(
-                so["estimate_tolerance_mm"])
-            if "estimate_tolerance_mm" in so else None,
-            tl0_anchor=Tl0Anchor(
-                tool_number=int(ta["tool_number"]),
-                tl0=float(ta["tl0"]),
-                stickout_mm=float(ta["stickout_mm"])) if ta else None,
-            audit_tl0_drift_mm=float(ra.get("tl0_drift_warn_mm", 0.05)),
-            audit_box_margin_mm=float(ra.get("box_margin_mm", 0.0)),
+            setter_column_radius=opt(
+                st, "column_radius", "setter.column_radius",
+                minimum=0.0),
+            profile_points=_profile_points(
+                gp.get("points_z_width", [])),
+            profile_centre_x=opt(gp, "axis_centre_x",
+                                 "gantry_profile.axis_centre_x"),
+            profile_east_warn_x=opt(
+                gp, "east_warn_line_x",
+                "gantry_profile.east_warn_line_x"),
+            gantry_margin=num("defaults.gantry_margin",
+                              d.get("gantry_margin", 0.0),
+                              minimum=0.0),
+            spindle_box=(
+                num("spindle_box.x", sb["x"],
+                    minimum=0.0, exclusive=True),
+                num("spindle_box.y", sb["y"],
+                    minimum=0.0, exclusive=True),
+                num("spindle_box.height", sb["height"],
+                    minimum=0.0, exclusive=True)) if sb else None,
+            axis_south_of_beam=opt(
+                gs, "axis_south_of_beam_face",
+                "gantry_station.axis_south_of_beam_face",
+                minimum=0.0),
+            beam_band_depth=opt(gs, "beam_band_depth",
+                                "gantry_station.beam_band_depth",
+                                minimum=0.0),
+            collar_tail=opt(so, "collar_tail_mm",
+                            "stickout.collar_tail_mm", minimum=0.0),
+            stickout_estimate_tolerance=opt(
+                so, "estimate_tolerance_mm",
+                "stickout.estimate_tolerance_mm", minimum=0.0),
+            tl0_anchor=_tl0_anchor(ta) if ta else None,
+            audit_tl0_drift_mm=num(
+                "runlog_audit.tl0_drift_warn_mm",
+                ra.get("tl0_drift_warn_mm", 0.05), minimum=0.0),
+            audit_box_margin_mm=num(
+                "runlog_audit.box_margin_mm",
+                ra.get("box_margin_mm", 0.0), minimum=0.0),
         )
 
     @classmethod
@@ -468,7 +606,7 @@ class Registry:
         """Load a plain single-file registry (the pre-plugin
         format; plugin files go through plugins.resolve_registry,
         which merges layers and then calls from_data)."""
-        data = json.loads(
+        data = loads_json(
             Path(path).read_text(encoding="utf-8-sig"))
         reg = cls.from_data(data)
         reg.source_path = Path(path)

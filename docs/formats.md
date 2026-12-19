@@ -43,6 +43,19 @@ unknown header content is always tolerated and can never
 distort judgement of the program body. The trailing thumbnail
 block `;(thumbnail_image_begin/end)` is skipped unparsed.
 
+`STOCK` 尺寸若声明了却不可用（不可解析、非有限或 ≤ 0，
+如 `height=nan`），检查器点名该参数拒绝该文件（退出码
+2）——NaN 坯厚会让一切高度比较静默为假、深切读成 PASS。
+尺寸缺失则只是缺失，坯厚改走其他来源。`TOOL` 块的非有限
+或非正尺寸按未记录读。
+A declared-but-unusable `STOCK` dimension (unparseable,
+non-finite, or <= 0, e.g. `height=nan`) refuses the file
+(exit 2) naming the parameter -- a NaN stock thickness would
+silently falsify every height comparison and read a deep cut
+as PASS. An absent dimension is merely absent; stock
+thickness then comes from another source. Non-finite or
+non-positive `TOOL` dimensions read as unrecorded.
+
 没有表头的手写文件（探测、激光等）照样能查，但坐标系无法
 确认：几何结论按未证实坐标系降级（如 travel-box 的出盒由
 FAIL 降为 WARN 并注明）。
@@ -156,6 +169,18 @@ are likewise an error.
   `cutterDiameter` is the shank. The two must never be
   confused. The record's `id` is the library cutter UUID
   (brace-wrapped) and is the preferred join key.
+- **几何完整性明示**：刀路节点按 UUID 连不上（部分或全
+  部、无场景亦然）、二进制顶点非有限、场景 UUID 重复，
+  都在 project-data 里 WARN 并计数——残缺几何不得静默
+  PASS。非有限顶点连同其线段对丢弃（只丢单点会让后续配
+  对错位、凭空造段）。
+  **Geometry completeness is stated**: toolpath nodes that
+  fail to join by UUID (partially or wholly, with or without
+  a scene), non-finite binary vertices, and duplicated scene
+  UUIDs all WARN with counts in project-data -- incomplete
+  geometry never passes silently. A non-finite vertex is
+  dropped with its segment pair (dropping one vertex alone
+  would shift later pairs and invent segments).
 - **坯料块与材料规格**：CAM 实际用的是工程坯料块
   （`stStockInfo`）；它与材料规格（`materialspec`）不一致
   时以坯料块为准并出 INFO 说明。

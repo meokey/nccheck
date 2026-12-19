@@ -21,7 +21,11 @@ selection, the registry is auto-matched against the checked
 file's declared machine, else the single discovered unit plugin
 is used.
 
-Exit code is 1 when any check (or audit finding) FAILs, otherwise 0.
+Exit code is 1 when any check (or audit finding) FAILs, 2 when an
+input is invalid (a non-finite or out-of-range safety value, a
+malformed config/supplement/obstacle declaration, an unusable
+header stock dimension -- the message names the parameter), and
+0 otherwise.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from .plugins import PluginError, resolve_registry
 from .registry import Registry
 from .runlog import audit_runlog, fmt, parse_runlog, stickout_evidence
 from .supplement import load_oal_supplement
+from .validate import loads_json, require_finite, require_interval
 
 TOOL_DIR = Path(__file__).resolve().parents[2]
 # Repository content root for library discovery. In the
@@ -59,6 +64,22 @@ def _selection(args) -> str | None:
     legacy alias --config."""
     return getattr(args, "machine", None) or \
         getattr(args, "config", None)
+
+
+def _float_arg(name: str, minimum: float | None = None,
+               exclusive: bool = False):
+    """argparse type for a safety-bearing float flag: finite,
+    and within the flag's range (stock thickness > 0, margins
+    >= 0; coordinate flags finite only, since negative
+    coordinates are legitimate). argparse reports the flag and
+    exits 2 on a violation."""
+    def parse(raw: str) -> float:
+        try:
+            return require_finite(name, raw, minimum=minimum,
+                                  exclusive=exclusive)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from None
+    return parse
 
 
 def _resolve(args, declared=None) -> Registry:
@@ -105,10 +126,28 @@ def _resolve_stock(prog, lib, cli_value):
     if lib is not None and prog.material_name:
         spec = lib.material_spec(prog.material_name)
         if spec and spec.get("height"):
-            return float(spec["height"]), t(
+            return require_finite(
+                "library material spec height", spec["height"],
+                minimum=0.0, exclusive=True), t(
                 "cli.stock_library", name=prog.material_name,
                 table=spec['source_table'])
     return None, t("cli.stock_none")
+
+
+def _obstacle(name, xmin, ymin, xmax, ymax, top, ap) -> Obstacle:
+    """One declared obstacle through the finite/range gate:
+    footprint sides are non-inverted intervals (coordinates may
+    be negative), the top is finite. Violations are CLI errors
+    (exit 2) naming the obstacle and side."""
+    try:
+        x0, x1 = require_interval(f"obstacle {name!r} x",
+                                  (xmin, xmax))
+        y0, y1 = require_interval(f"obstacle {name!r} y",
+                                  (ymin, ymax))
+        top = require_finite(f"obstacle {name!r} top", top)
+    except ValueError as exc:
+        ap.error(str(exc))
+    return Obstacle(name, x0, y0, x1, y1, top)
 
 
 def _load_obstacles(args, ap) -> list[Obstacle]:
@@ -117,19 +156,55 @@ def _load_obstacles(args, ap) -> list[Obstacle]:
         name, _, nums = raw.partition(":")
         if not nums:
             name, nums = t("name.obstacle_n", n=i + 1), name
-        vals = [float(v) for v in nums.split(",")]
-        if len(vals) != 5:
+        parts = nums.split(",")
+        if len(parts) != 5:
             ap.error(t("cli.obstacle_error", raw=raw))
-        obstacles.append(Obstacle(name.strip(), *vals))
+        obstacles.append(_obstacle(name.strip(), *parts, ap))
     if args.obstacles_json:
-        for j, item in enumerate(json.loads(Path(
-                args.obstacles_json).read_text(encoding="utf-8-sig"))):
-            obstacles.append(Obstacle(
-                str(item.get("name", t("name.obstacle_n", n=j + 1))),
-                float(item["xmin"]), float(item["ymin"]),
-                float(item["xmax"]), float(item["ymax"]),
-                float(item["top"])))
+        try:
+            items = loads_json(Path(
+                args.obstacles_json).read_text(
+                    encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            ap.error(f"--obstacles-json: {exc}")
+        for j, item in enumerate(items):
+            try:
+                obstacles.append(_obstacle(
+                    str(item.get(
+                        "name", t("name.obstacle_n", n=j + 1))),
+                    item["xmin"], item["ymin"], item["xmax"],
+                    item["ymax"], item["top"], ap))
+            except (KeyError, TypeError, AttributeError) as exc:
+                ap.error(
+                    f"--obstacles-json entry {j}: missing or "
+                    f"malformed field ({exc})")
     return obstacles
+
+
+def _load_polygon(args, ap):
+    """--blank-polygon JSON through the finite gate (NaN and
+    Infinity literals refused); point shape/range validation
+    itself lives in Options. CLI errors exit 2."""
+    if not args.blank_polygon:
+        return None
+    try:
+        return loads_json(Path(args.blank_polygon).read_text(
+            encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        ap.error(f"--blank-polygon: {exc}")
+
+
+def _load_tool_oal(args, reg, ap):
+    """(path, entries) for the OAL supplement; a malformed or
+    non-finite supplement is a CLI error (exit 2) naming the
+    entry, never a traceback or a silently NaN stickout."""
+    oal_path = _resolve_oal_path(args, reg)
+    if oal_path is None:
+        return None, None
+    try:
+        return oal_path, load_oal_supplement(oal_path)
+    except (OSError, ValueError) as exc:
+        ap.error(f"--tool-oal-json {oal_path}: {exc}")
 
 
 def _resolve_oal_path(args, reg) -> Path | None:
@@ -215,22 +290,21 @@ def _run_project(args, ap) -> int:
             print(f"nccheck: {exc}", file=sys.stderr)
             return 2
         config_path = reg.source_path or Path("(registry)")
-        polygon = None
-        if args.blank_polygon:
-            polygon = json.loads(
-                Path(args.blank_polygon).read_text(encoding="utf-8-sig"))
+        polygon = _load_polygon(args, ap)
         obstacles = _load_obstacles(args, ap)
-        oal_path = _resolve_oal_path(args, reg)
-        tool_oal = load_oal_supplement(oal_path) \
-            if oal_path is not None else None
-        opts = Options(
-            stock_thickness=args.stock_thickness,
-            stock_source=t("cli.stock_project"),
-            skin_allowance=args.skin, setter_margin=args.margin,
-            blank_north=args.blank_north, blank_east=args.blank_east,
-            blank_west=args.blank_west, blank_polygon=polygon,
-            min_tool_y=args.min_tool_y, obstacles=obstacles,
-            gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+        oal_path, tool_oal = _load_tool_oal(args, reg, ap)
+        try:
+            opts = Options(
+                stock_thickness=args.stock_thickness,
+                stock_source=t("cli.stock_project"),
+                skin_allowance=args.skin, setter_margin=args.margin,
+                blank_north=args.blank_north,
+                blank_east=args.blank_east,
+                blank_west=args.blank_west, blank_polygon=polygon,
+                min_tool_y=args.min_tool_y, obstacles=obstacles,
+                gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+        except ValueError as exc:
+            ap.error(str(exc))
         placement = (args.place_x, args.place_y) \
             if args.place_x is not None else None
         per_op, consistency = run_project_checks(
@@ -516,34 +590,46 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--units-dir", default=None,
                     help=t("cli.help.units_dir"))
     ap.add_argument("--db", default=None, help=t("cli.help.db"))
-    ap.add_argument("--stock-thickness", type=float, default=None,
+    ap.add_argument("--stock-thickness",
+                    type=_float_arg("--stock-thickness", 0.0, True),
+                    default=None,
                     help=t("cli.help.stock"))
-    ap.add_argument("--skin", type=float, default=None,
+    ap.add_argument("--skin", type=_float_arg("--skin", 0.0),
+                    default=None,
                     help=t("cli.help.skin"))
-    ap.add_argument("--margin", type=float, default=None,
+    ap.add_argument("--margin", type=_float_arg("--margin", 0.0),
+                    default=None,
                     help=t("cli.help.margin"))
-    ap.add_argument("--blank-north", type=float, default=None,
+    ap.add_argument("--blank-north",
+                    type=_float_arg("--blank-north"), default=None,
                     help=t("cli.help.blank_north"))
-    ap.add_argument("--blank-east", type=float, default=None,
+    ap.add_argument("--blank-east",
+                    type=_float_arg("--blank-east"), default=None,
                     help=t("cli.help.blank_east"))
-    ap.add_argument("--blank-west", type=float, default=0.0,
+    ap.add_argument("--blank-west",
+                    type=_float_arg("--blank-west"), default=0.0,
                     help=t("cli.help.blank_west"))
     ap.add_argument("--blank-polygon", default=None,
                     help=t("cli.help.blank_polygon"))
-    ap.add_argument("--min-tool-y", type=float, default=None,
+    ap.add_argument("--min-tool-y",
+                    type=_float_arg("--min-tool-y"), default=None,
                     help=t("cli.help.min_tool_y"))
     ap.add_argument("--obstacle", action="append", default=[],
                     metavar="[NAME:]XMIN,YMIN,XMAX,YMAX,TOP",
                     help=t("cli.help.obstacle"))
     ap.add_argument("--obstacles-json", default=None,
                     help=t("cli.help.obstacles_json"))
-    ap.add_argument("--gantry-margin", type=float, default=None,
+    ap.add_argument("--gantry-margin",
+                    type=_float_arg("--gantry-margin", 0.0),
+                    default=None,
                     help=t("cli.help.gantry_margin"))
     ap.add_argument("--tool-oal-json", default=None,
                     help=t("cli.help.tool_oal"))
-    ap.add_argument("--place-x", type=float, default=None,
+    ap.add_argument("--place-x", type=_float_arg("--place-x"),
+                    default=None,
                     help=t("cli.help.place_x"))
-    ap.add_argument("--place-y", type=float, default=None,
+    ap.add_argument("--place-y", type=_float_arg("--place-y"),
+                    default=None,
                     help=t("cli.help.place_y"))
     ap.add_argument("--format", choices=("text", "json"), default="text")
     ap.add_argument("--list-supported", action="store_true",
@@ -566,11 +652,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     config_path = reg.source_path or Path("(registry)")
     prog = parse_program(text, reg.g54_offset, reg.plate_top_machine_z)
+    if prog.header_stock_error is not None:
+        print(f"nccheck: {prog.header_stock_error}",
+              file=sys.stderr)
+        return 2
 
     source = discover_library(args.db, SEARCH_ROOT)
     lib = Library(source) if source is not None else None
     try:
-        ts, ts_source = _resolve_stock(prog, lib, args.stock_thickness)
+        try:
+            ts, ts_source = _resolve_stock(
+                prog, lib, args.stock_thickness)
+        except ValueError as exc:
+            ap.error(str(exc))
         header_notes: list[str] = []
         if (args.stock_thickness is not None and prog.stock
                 and prog.stock.get("height")
@@ -580,21 +674,20 @@ def main(argv: list[str] | None = None) -> int:
                 "cli.stock_note", cli=args.stock_thickness,
                 header=prog.stock['height']))
 
-        polygon = None
-        if args.blank_polygon:
-            polygon = json.loads(
-                Path(args.blank_polygon).read_text(encoding="utf-8-sig"))
+        polygon = _load_polygon(args, ap)
         obstacles = _load_obstacles(args, ap)
-        oal_path = _resolve_oal_path(args, reg)
-        tool_oal = load_oal_supplement(oal_path) \
-            if oal_path is not None else None
-        opts = Options(
-            stock_thickness=ts, stock_source=ts_source,
-            skin_allowance=args.skin, setter_margin=args.margin,
-            blank_north=args.blank_north, blank_east=args.blank_east,
-            blank_west=args.blank_west, blank_polygon=polygon,
-            min_tool_y=args.min_tool_y, obstacles=obstacles,
-            gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+        oal_path, tool_oal = _load_tool_oal(args, reg, ap)
+        try:
+            opts = Options(
+                stock_thickness=ts, stock_source=ts_source,
+                skin_allowance=args.skin, setter_margin=args.margin,
+                blank_north=args.blank_north,
+                blank_east=args.blank_east,
+                blank_west=args.blank_west, blank_polygon=polygon,
+                min_tool_y=args.min_tool_y, obstacles=obstacles,
+                gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+        except ValueError as exc:
+            ap.error(str(exc))
         results = run_checks(prog, reg, lib, opts)
     finally:
         if lib is not None:

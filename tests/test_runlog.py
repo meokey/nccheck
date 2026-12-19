@@ -331,3 +331,27 @@ def test_real_runlog_audits_clean(private_registry):
     assert [f for f in report.findings if f.severity == "FAIL"] == []
     assert [f for f in report.findings if f.severity == "WARN"] == []
     assert not report.failed
+
+
+def test_anchor_history_segments_by_date(tmp_path):
+    # Re-anchored datum: pre-shift readings convert with the old
+    # offset, post-shift with the new one.
+    data = json.loads(
+        (TOOL_DIR / "config" / "machine.example.json").read_text(
+            encoding="utf-8"))
+    data["tl0_anchor"] = {
+        "tool_number": 10, "tl0": 12.0, "stickout_mm": 40.0,
+        "valid_from": "2026-12-15",
+        "history": [{"tool_number": 10, "tl0": 4.112,
+                     "stickout_mm": 40.0,
+                     "valid_from": "2026-11-28"}]}
+    path = tmp_path / "reanchored.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    reg = Registry.load(path)
+    report = _audit(REAL_SERIES, reg)
+    entries = {e.tool: e for e in report.stickout}
+    # 2026-11-28/29 readings use the historical offset.
+    assert entries[10].stickout_mm == pytest.approx(40.0, abs=1e-9)
+    assert entries[7].stickout_mm == pytest.approx(
+        40.0 + (7.2197 - 4.112), abs=1e-9)
+    assert reg.tl0_anchor.offset == pytest.approx(28.0)

@@ -263,15 +263,22 @@ def _mat_mul(a: tuple, b: tuple) -> tuple:
 
 
 def _node_points(node: _Node, world: tuple):
-    """World-frame vertices of one toolpath node, in stored order.
+    """World-frame vertices of one toolpath node, in stored order,
+    plus the count of non-finite vertices dropped.
 
     The vertex order follows the index blob when it is present and
     non-trivial; the draw mode is GL_LINES (consecutive pairs) for
-    computed toolpaths."""
+    computed toolpaths. Binary float32 vertices are not sanitised
+    by the JSON _num gate, so a NaN/Inf vertex (or a NaN node
+    matrix) would otherwise reach the checks, where every
+    comparison against it is false and it passes silently. A
+    pair containing a non-finite vertex is dropped whole --
+    dropping one vertex alone would shift every later pair out
+    of alignment and invent segments the file never stored."""
     raw = node.positions
     n = len(raw) // 12
     if n == 0:
-        return []
+        return [], 0
     flat = struct.unpack_from(f"<{n * 3}f", raw, 0)
     pts = [(flat[i], flat[i + 1], flat[i + 2])
            for i in range(0, n * 3, 3)]
@@ -287,7 +294,17 @@ def _node_points(node: _Node, world: tuple):
                 m[1] * x + m[5] * y + m[9] * z + m[13],
                 m[2] * x + m[6] * y + m[10] * z + m[14])
                for x, y, z in pts]
-    return pts
+    kept = []
+    dropped = 0
+    for i in range(0, len(pts), 2):
+        pair = pts[i:i + 2]
+        bad = [pt for pt in pair
+               if not all(math.isfinite(c) for c in pt)]
+        if bad:
+            dropped += len(bad)
+            continue
+        kept.extend(pair)
+    return kept, dropped
 
 
 def _collect_toolpaths(root: _Node):
@@ -360,6 +377,12 @@ class Operation:
     zmin: float | None = None
     missing_nodes: int = 0
     total_nodes: int = 0
+    # Non-finite binary vertices dropped (their pairs dropped
+    # whole) and scene UUIDs that occur more than once among
+    # this operation's setup/referenced nodes (first occurrence
+    # wins the join; the ambiguity is reported, never silent).
+    nonfinite_vertices: int = 0
+    duplicate_uuids: list = field(default_factory=list)
     notes: list = field(default_factory=list)    # (severity, catalog key, kwargs)
 
 
@@ -435,9 +458,13 @@ def load_project(path: Path) -> Project:
 
     roots = _read_scene(bin_data) if bin_data is not None else []
     root_by_uuid: dict[str, _Node] = {}
+    duplicate_uuids: set[str] = set()
 
     def index(node: _Node):
-        root_by_uuid.setdefault(node.uuid, node)
+        if node.uuid in root_by_uuid:
+            duplicate_uuids.add(node.uuid)
+        else:
+            root_by_uuid[node.uuid] = node
         for child in node.children:
             index(child)
         for item in node.axis_items:
@@ -498,7 +525,7 @@ def load_project(path: Path) -> Project:
                     continue
                 operations.append(_parse_operation(
                     raw_op, s_name, s_uuid, s_index, toolpaths,
-                    bin_data is not None))
+                    duplicate_uuids))
     return Project(path=path, has_bin=bin_data is not None,
                    machine_block=machine_block, stock=stock,
                    stock_name=stock_name, spec_dims=spec_dims,
@@ -510,7 +537,7 @@ def load_project(path: Path) -> Project:
 
 def _parse_operation(raw: dict, setup_name: str, setup_uuid: str,
                      setup_index: int, toolpaths: dict,
-                     has_bin: bool) -> Operation:
+                     duplicate_uuids: set) -> Operation:
     depth = raw.get("depth") if isinstance(raw.get("depth"), dict) \
         else {}
     safe = raw.get("safe") if isinstance(raw.get("safe"), dict) \
@@ -541,6 +568,8 @@ def _parse_operation(raw: dict, setup_name: str, setup_uuid: str,
             if isinstance(value, list):
                 uuids.extend(u for u in value if isinstance(u, str))
     op.total_nodes = len(uuids)
+    op.duplicate_uuids = sorted(
+        {u for u in [setup_uuid, *uuids] if u in duplicate_uuids})
     points = []
     for uuid in uuids:
         hit = toolpaths.get(uuid)
@@ -548,7 +577,9 @@ def _parse_operation(raw: dict, setup_name: str, setup_uuid: str,
             op.missing_nodes += 1
             continue
         node, world = hit
-        points.extend(_node_points(node, world))
+        node_points, dropped = _node_points(node, world)
+        points.extend(node_points)
+        op.nonfinite_vertices += dropped
     op.points = points
     op.n_vertices = len(points)
     if points:
@@ -565,14 +596,26 @@ def _parse_operation(raw: dict, setup_name: str, setup_uuid: str,
                              {"op": op.name}))
     else:
         op.notes.append(("INFO", "mks.no_geometry", {"op": op.name}))
-        if op.missing_nodes and has_bin:
-            # Links that fail against a present scene mean the stored
-            # geometry is incomplete. With no scene at all the
-            # no-geometry note above already says everything.
-            op.notes.append((
-                "WARN", "mks.missing_nodes",
-                {"op": op.name, "missing": op.missing_nodes,
-                 "total": op.total_nodes}))
+    # Incomplete or ambiguous stored geometry warns however much
+    # geometry did resolve: a partial toolpath that passes the
+    # checks says nothing about the missing part, and that holds
+    # with no scene at all (every link missing) exactly as with
+    # a present-but-incomplete one.
+    if op.missing_nodes:
+        op.notes.append((
+            "WARN", "mks.missing_nodes",
+            {"op": op.name, "missing": op.missing_nodes,
+             "total": op.total_nodes}))
+    if op.nonfinite_vertices:
+        op.notes.append((
+            "WARN", "mks.nonfinite_vertices",
+            {"op": op.name, "count": op.nonfinite_vertices}))
+    if op.duplicate_uuids:
+        op.notes.append((
+            "WARN", "mks.duplicate_uuid",
+            {"op": op.name,
+             "uuids": ", ".join(op.duplicate_uuids[:3]),
+             "count": len(op.duplicate_uuids)}))
     return op
 
 
@@ -710,6 +753,8 @@ def run_operation_checks(op: Operation, project: Project,
         "vertices": op.n_vertices,
         "toolpath_nodes": op.total_nodes,
         "missing_nodes": op.missing_nodes,
+        "nonfinite_vertices": op.nonfinite_vertices,
+        "duplicate_uuids": op.duplicate_uuids,
         "zmin": op.zmin,
         "end_depth": op.end_depth,
         "step_down": op.tool.step_down if op.tool else None,

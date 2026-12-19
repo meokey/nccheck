@@ -445,6 +445,43 @@ or zero TIME and missing or unparseable CAM version are
 stated. Sentinel-magnitude config values (>= 1,000,000)
 warn by key path.
 
+**已知但无动作/背离码（v0.5.2 起）。** 一类已知码的执行与文件
+所写不一致，在 Makera 方言下单独 WARN（其他方言仍按未建模
+码报）：M331.3/M332.3 与 M490.4/.5 机器侧无动作（回 ok、
+什么都不改）；M496 的 B 值被施加到 A 轴、A≠B 时执行偏离
+文件（Studio 发的 A=B 不受影响）；M220 进给倍率超出
+10–200%、M223 主轴倍率超出 50–200% 被静默钳制（S0 不停
+机）；M801 语义存疑（CAM 标集尘的码驱动控制盒风扇，集尘
+输出是 M851）。倍率/输出码的 S 词是其参数、不作转速读。
+**Known-but-divergent codes (v0.5.2).** A class of known
+codes whose execution disagrees with the file warns separately
+on the Makera dialect (elsewhere they still warn as unmodeled):
+M331.3/M332.3 and M490.4/.5 have no machine-side effect (ok
+reply, nothing changes); M496 applies its B value to the A
+axis, diverging whenever A≠B (Studio's A=B is unaffected);
+M220 feed override outside 10-200% and M223 spindle override
+outside 50-200% are silently clamped (S0 does not stop the
+machine); M801 semantics are in doubt (the code CAM labels
+vacuum drives the control-box fan; dust collection is M851).
+An S word on an override/output code is its parameter, never
+read as rpm.
+
+**消息行与控制台行不进词解析（v0.5.2 起）。** M117/M118 整行
+是操作员消息文本、$ 开头行是控制台指令：两者只记录事件/
+行卫生警告，文本里的坐标样词（`M117 X200 Y200 T9 F9999`、
+`$J=G91 X50`）不移动模态位置、F 或待换刀号——后续行按真实
+模态判定。G28/G30 的中间点一律按快速横移记录，与当时模态
+运动方式（进给/圆弧）无关。
+**Message and console lines are never word-parsed
+(v0.5.2).** An M117/M118 line is operator message text and
+a $-line is a console directive: both are only recorded (event
+/ line-hygiene warning), and coordinate-shaped words in the
+text (`M117 X200 Y200 T9 F9999`, `$J=G91 X50`) never move the
+modal position, feed, or pending tool later lines are judged
+against. A G28/G30 intermediate point is always recorded as
+the rapid traverse it is, whatever the modal motion mode
+(feed/arc) says.
+
 相关配置 / Related config: `limits.spindle_rpm_max`、
 `limits.feed_max`、`limits.*_published`、
 `limits.feed_firmware_clamp`、`limits.axis_feed_max`、
@@ -694,20 +731,29 @@ silently passes either.
 目：复述覆盖限度（工程阶段检查、导出 NC 为最终依据），并
 汇集该工序的格式层发现：折线 Zmin 与声明 endDepth 不符
 （±0.02 外）→ WARN；几何全平（Zmin ≥ 0）→ INFO；无存储几
-何 → INFO；场景在场但部分刀路节点按 UUID 连不上 → WARN
-（存储几何不完整）。未知工序类型（如实测见过的 type 4、
-type 11）→ 按未知处理并 WARN 降级，不猜语义。
+何 → INFO；任一刀路节点按 UUID 连不上 → WARN（部分连不上
+同样报、无场景时全连不上也报：存的几何不完整，缺失部分未
+经检查，已连上的部分照常查）；二进制顶点非有限（NaN/Inf）
+→ 连同其线段对丢弃并计数 WARN；场景 UUID 重复（本工序装
+夹/引用到的）→ WARN 点名，对接取首个。未知工序类型（如实
+测见过的 type 4、type 11）→ 按未知处理并 WARN 降级，不猜
+语义。
 The lead entry of each operation in the .mks flow: it
 restates the coverage limit (project-stage check; the
 exported NC is the ground truth) and collects the
 operation's format-level findings: polyline Zmin disagreeing
 with the declared end depth (beyond ±0.02) → WARN; entirely
 flat geometry (Zmin ≥ 0) → INFO; no stored geometry → INFO;
-a present scene with toolpath nodes that fail to join by
-UUID → WARN (stored geometry is incomplete). Unknown
-operation types (type 4 and type 11 have been seen in real
-files) are handled as unknown and degrade to WARN — their
-semantics are never guessed.
+any toolpath node failing to join by UUID → WARN (partial
+loss warns exactly like total loss with no scene: the stored
+geometry is incomplete, the missing part was not checked, and
+the resolved part still is); non-finite binary vertices
+(NaN/Inf) → dropped with their segment pairs and counted,
+WARN; a duplicated scene UUID (among the operation's setup /
+referenced nodes) → WARN naming it, first occurrence joined.
+Unknown operation types (type 4 and type 11 have been seen in
+real files) are handled as unknown and degrade to WARN —
+their semantics are never guessed.
 
 **严重度 / Severity.** 本身以 INFO/WARN 为主，不单独产生
 FAIL；工序结论由其余检查汇总。

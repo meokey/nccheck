@@ -363,7 +363,8 @@ def audit_runlog(log: RunLog, reg: Registry) -> AuditReport:
             entries.append(StickoutEntry(
                 tool=tool, tl0=latest.value, date=latest.date,
                 session=latest.session,
-                stickout_mm=latest.value + anchor.offset))
+                stickout_mm=latest.value
+                + anchor.for_date(latest.date).offset))
         report.stickout = entries
     else:
         report.notes.append(t("audit.anchor_absent"))

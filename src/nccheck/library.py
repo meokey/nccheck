@@ -19,6 +19,7 @@ Discovery order:
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -160,8 +161,7 @@ class Library:
         if table == "t_CustomCutterList":
             dia = _custom_cutting_diameter(row)
         else:
-            raw = row["cutterDiameter"]
-            dia = float(raw) if raw not in (None, "") else None
+            dia = _positive(row["cutterDiameter"])
         keys = row.keys()
         return ToolRecord(
             row["cutterNumber"], row["cutterName"], dia, table,
@@ -222,22 +222,24 @@ class Library:
 
 def _positive(value) -> float | None:
     """A recorded length, or None when unset (missing, blank, or 0 —
-    in this database 0 in a length field means 'not recorded')."""
+    in this database 0 in a length field means 'not recorded').
+    Non-finite values are unrecorded too: an infinite stickout
+    would put the spindle-box bottom at infinity and pass every
+    collision check silently."""
     if value in (None, ""):
         return None
     try:
         v = float(value)
     except (TypeError, ValueError):
         return None
-    return v if v > 0 else None
+    return v if math.isfinite(v) and v > 0 else None
 
 
 def _custom_cutting_diameter(row: sqlite3.Row) -> float | None:
     """In the user-tool table, cutterDiameter holds the shank diameter;
     the actual cutting diameter of a user tool is its tip diameter
     (equal to the cutting diameter for flat tools)."""
-    tip = row["cutterTipDiameter"]
-    if tip not in (None, "") and float(tip) > 0:
-        return float(tip)
-    dia = row["cutterDiameter"]
-    return float(dia) if dia not in (None, "") else None
+    tip = _positive(row["cutterTipDiameter"])
+    if tip is not None:
+        return tip
+    return _positive(row["cutterDiameter"])

@@ -286,6 +286,29 @@ _EN = {
         "verdicts that depend on it may be wrong",
     "modal.unmodeled_more":
         "... and {extra} more unmodeled code(s) ({total} total)",
+    "modal.divergent_noop":
+        "{code} x{count}: known code with no machine-side "
+        "effect on this dialect -- the controller replies ok "
+        "and changes nothing, so whatever the file (or the "
+        "CAM toggle that emitted it) meant to switch stays "
+        "as it was",
+    "modal.divergent_m496":
+        "{code} with A{a} B{b}: on this dialect the B value "
+        "is applied to the A axis and B does not move, so "
+        "execution diverges from the file whenever A and B "
+        "differ (A=B, as Studio emits, is unaffected)",
+    "modal.divergent_override":
+        "{code} S{value}: override outside the range the "
+        "machine applies ({lo}-{hi}%) -- the value is "
+        "silently clamped, so execution runs at a different "
+        "override than the file asks for (S0 does not stop "
+        "the machine)",
+    "modal.divergent_m801":
+        "{code} x{count}: output semantics in doubt on this "
+        "model -- the code labelled vacuum/dust collection "
+        "in CAM drives the control-box fan here, while the "
+        "dust-collection output is the external output "
+        "(M851); verify which output the job intends",
     "modal.coordinate_uncertain":
         "coordinate-system-changing code the checker does not "
         "apply: position-dependent verdicts from this line on "
@@ -658,8 +681,16 @@ _EN = {
         "geometry checks degrade to the declared depth parameters",
     "mks.missing_nodes":
         "operation '{op}': {missing} of {total} toolpath node links "
-        "do not resolve in the scene; the stored geometry is "
-        "incomplete",
+        "do not resolve to stored geometry; the stored geometry is "
+        "incomplete and the missing part was not checked",
+    "mks.nonfinite_vertices":
+        "operation '{op}': {count} stored toolpath vertices are "
+        "non-finite (NaN/Inf) and were dropped with their segment "
+        "pairs; the stored geometry is incomplete",
+    "mks.duplicate_uuid":
+        "operation '{op}': {count} scene UUID(s) occur more than "
+        "once ({uuids}); the first occurrence was joined, so the "
+        "geometry may not be the one the operation references",
     "mks.zmin_mismatch":
         "operation '{op}': the stored toolpath reaches Z {zmin} mm "
         "but the declared end depth is {depth} mm (difference "
@@ -890,6 +921,22 @@ _ZH = {
         "模拟，依赖它的结论可能错误",
     "modal.unmodeled_more":
         "……另有 {extra} 个未建模码（共 {total} 个）",
+    "modal.divergent_noop":
+        "{code} x{count}：已知码，但在本方言下机器侧无动作"
+        "——控制器回 ok 且什么都不改，文件（或发出它的 CAM"
+        "开关）想切换的状态保持原样",
+    "modal.divergent_m496":
+        "{code} 带 A{a} B{b}：在本方言下 B 值被施加到 A 轴、"
+        "B 轴不动，A 与 B 不同时执行即偏离文件（Studio 发的"
+        " A=B 不受影响）",
+    "modal.divergent_override":
+        "{code} S{value}：倍率超出机器实际应用范围"
+        "（{lo}–{hi}%）——数值被静默钳制，实际倍率与文件"
+        "所求不同（S0 不会停机）",
+    "modal.divergent_m801":
+        "{code} x{count}：本机型输出语义存疑——CAM 标为"
+        "集尘/真空的码在此驱动控制盒风扇，集尘输出本身是"
+        "外部输出（M851）；请确认 job 想要的到底是哪一路",
     "modal.coordinate_uncertain":
         "检查器不应用的坐标系变更码：自此行起的位置相关"
         "结论建立在文件已偏离的原点假设上，不确定、非干净"
@@ -1148,7 +1195,14 @@ _ZH = {
     "mks.no_geometry":
         "工序「{op}」：没有存已计算的刀路几何；几何检查降级为只看声明的深度参数",
     "mks.missing_nodes":
-        "工序「{op}」：{total} 个刀路节点链接有 {missing} 个在场景里对不上；存的几何不完整",
+        "工序「{op}」：{total} 个刀路节点链接有 {missing} 个对不上存的几何；"
+        "存的几何不完整，缺失部分未经检查",
+    "mks.nonfinite_vertices":
+        "工序「{op}」：{count} 个存的刀路顶点是非有限值（NaN/Inf），"
+        "已连同其线段对一并丢弃；存的几何不完整",
+    "mks.duplicate_uuid":
+        "工序「{op}」：{count} 个场景 UUID 重复出现（{uuids}）；"
+        "对接取了首个，几何可能不是本工序引用的那份",
     "mks.zmin_mismatch":
         "工序「{op}」：存的刀路到达 Z {zmin} mm，但声明的终深是 {depth} mm"
         "（差 {diff} mm）；以存的几何为准",
