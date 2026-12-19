@@ -398,6 +398,7 @@ def check_travel_box(prog: Program, reg: Registry,
     sev = "FAIL" if prog.frame_verified else "WARN"
     outside: list[Finding] = []
     overhang: list[Finding] = []
+    unknown_radius = 0
     for s in prog.segments:
         points = [(s.x1, s.y1)]
         if s.start_known:
@@ -413,6 +414,11 @@ def check_travel_box(prog: Program, reg: Registry,
         if prog.frame_verified and s.kind in ("feed", "rapid"):
             info = tools.get(s.tool) if s.tool is not None else None
             r = (info.diameter / 2.0) if info and info.diameter else 0.0
+            if r <= 0:
+                # Unknown diameter: the disc overhang is
+                # unverified for this move, never a silent
+                # radius-zero pass.
+                unknown_radius += 1
             if r > 0:
                 for (x, y) in points:
                     if (xmin <= x <= xmax and ymin <= y <= ymax) and (
@@ -424,6 +430,9 @@ def check_travel_box(prog: Program, reg: Registry,
                         break
     if not prog.frame_verified:
         res.add("WARN", t("travel.unverified_frame"))
+    if unknown_radius:
+        res.add("WARN", t("travel.unknown_radius",
+                          count=unknown_radius))
     _summarise(res, sev, outside, t("label.out_of_box"))
     _summarise(res, "WARN", overhang, t("label.disc_overhang"))
     return res
@@ -456,6 +465,7 @@ def check_setter_zone(prog: Program, reg: Registry,
     feed_hits: list[Finding] = []
     rapid_hits: list[Finding] = []
     any_height = False
+    unknown_radius = 0
     for s in prog.segments:
         if s.kind not in ("feed", "rapid"):
             continue
@@ -469,6 +479,8 @@ def check_setter_zone(prog: Program, reg: Registry,
         ax, ay, bx, by = portion
         info = tools.get(s.tool) if s.tool is not None else None
         r = (info.diameter / 2.0) if info and info.diameter else 0.0
+        if r <= 0:
+            unknown_radius += 1
         lo, hi = min(eh), max(eh)
         span = t("setter.span", lo=f"{lo:.2f}", hi=f"{hi:.2f}")
         if reg.setter_centre is not None and \
@@ -498,6 +510,9 @@ def check_setter_zone(prog: Program, reg: Registry,
         res.status = "SKIP"
         res.add("INFO", t("setter.no_height"))
         return res
+    if unknown_radius:
+        res.add("WARN", t("setter.unknown_radius",
+                          count=unknown_radius))
     _summarise(res, "FAIL", column, t("label.setter_column"))
     _summarise(res, "FAIL", feed_hits, t("label.zone_intrusions"))
     _summarise(res, "WARN", rapid_hits, t("label.rapid_zone"))
@@ -1519,13 +1534,32 @@ def check_spindle_box(prog: Program, reg: Registry,
     tol = reg.stickout_estimate_tolerance
 
     motion: dict[int, list[Segment]] = {}
+    unattributed = 0
     for s in prog.segments:
-        if s.kind in ("feed", "rapid") and s.tool is not None:
-            motion.setdefault(s.tool, []).append(s)
+        if s.kind in ("feed", "rapid"):
+            if s.tool is not None:
+                motion.setdefault(s.tool, []).append(s)
+            else:
+                unattributed += 1
     if not motion:
+        if unattributed:
+            # Motion exists but no tool number anywhere: the
+            # sweep is unverified, not inapplicable.
+            res.add("WARN", t("spindle.unattributed",
+                              count=unattributed))
+            res.data = {"stickout_sources": {},
+                        "unattributed_segments": unattributed}
+            return res
         res.status = "SKIP"
         res.add("INFO", t("spindle.no_motion"))
         return res
+    if unattributed:
+        # Segments before the first tool change are normal in
+        # real CAM output; with attributed motion present they
+        # are counted at INFO. Only a file with no tool number
+        # at all (handled above) earns the WARN.
+        res.add("INFO", t("spindle.unattributed",
+                          count=unattributed))
 
     # One-time determination: can the gantry opening constrain the box?
     overlap = None
@@ -1540,6 +1574,23 @@ def check_spindle_box(prog: Program, reg: Registry,
 
     zx0, zy0, zx1, zy1 = reg.setter_zone
     provenance: dict[str, dict] = {}
+
+    def over_zone_low(s: Segment, tip_limit: float) -> bool:
+        """Box footprint overlaps the setter zone over the
+        portion of the move where the tool tip is below
+        `tip_limit` -- coupling the low point to the footprint
+        at that height, as the setter-zone check does. Using
+        the whole segment's footprint with its lowest point
+        false-fails a descent that only gets low away from the
+        zone."""
+        portion = _low_portion(s, opts.stock_thickness, tip_limit)
+        if portion is None:
+            return False
+        ax, ay, bx, by = portion
+        return min(ax, bx) - hx < zx1 and \
+            max(ax, bx) + hx > zx0 and \
+            min(ay, by) - hy < zy1 and \
+            max(ay, by) + hy > zy0
 
     for num in sorted(motion):
         info = tools.get(num)
@@ -1588,7 +1639,8 @@ def check_spindle_box(prog: Program, reg: Registry,
             band_hits: list[Finding] = []
             for (s, h_lo, h_hi, fx0, fx1, over_zone) in geom:
                 bottom = h_lo + stick
-                if over_zone and bottom < limit:
+                if bottom < limit and \
+                        over_zone_low(s, limit - stick):
                     setter_hits.append(Finding(
                         sev, t("spindle.setter_hit",
                                bottom=f"{bottom:.2f}", num=num,
@@ -1635,8 +1687,10 @@ def check_spindle_box(prog: Program, reg: Registry,
             band_near = False
             for (s, h_lo, h_hi, fx0, fx1, over_zone) in geom:
                 bottom = h_lo + formula
-                if over_zone:
-                    if bottom + tol < limit:
+                if over_zone_low(s, limit - formula + tol):
+                    if bottom + tol < limit and \
+                            over_zone_low(s,
+                                          limit - formula - tol):
                         certain.append(Finding(
                             sev, t("spindle.setter_certain",
                                    bottom=f"{bottom:.2f}", num=num,
@@ -1719,6 +1773,7 @@ def check_spindle_box(prog: Program, reg: Registry,
                 any_zone = True
                 bound = h_lo + flute
                 if bound < limit - EPS and \
+                        over_zone_low(s, limit - flute) and \
                         (worst_bound is None or bound < worst_bound):
                     worst_bound = bound
         if not any_zone:
@@ -1730,7 +1785,15 @@ def check_spindle_box(prog: Program, reg: Registry,
         else:
             res.add("INFO", t("spindle.bound_proven", num=num,
                               flute=f"{flute:.2f}"))
-    res.data = {"stickout_sources": provenance}
+        if overlap:
+            # The flute bound says nothing about the box top,
+            # so the gantry band is undetermined at this tier:
+            # say so instead of letting bound_proven read as a
+            # whole-check pass.
+            res.add("WARN", t("spindle.gantry_unverified_tier3",
+                              num=num))
+    res.data = {"stickout_sources": provenance,
+                "unattributed_segments": unattributed}
     return res
 
 

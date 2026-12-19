@@ -56,6 +56,7 @@ HEADER = (
     ";@MKR|SCHEMA|v=1.0.0\n"
     ";@MKR|MACHINE|id=C500|name=NestWorks C500\n"
     ";@MKR|UNIT|value=mm\n"
+    ";@MKR|TOOL|number=3|name=T|diameter=4|tipdiameter=4|flutelength=12\n"
     ";@MKR|END\n"
 )
 
@@ -213,8 +214,9 @@ def test_parked_setter_zone_never_fires(c500):
     # height or below: the parked zone is unreachable, so the
     # setter check passes and no declared obstacle can overlap
     # the zone either.
-    program = (
+    program = HEADER + (
         "G90 G21\n"
+        "T3 M6\n"
         "G0 X5 Y5\n"
         "G1 Z-12 F200\n"
         "G1 X235 Y5 F800\n"
@@ -260,10 +262,16 @@ def test_unit_plugin_narrows_box_for_atc(tmp_path):
 def test_cli_auto_selects_plugin_and_passes(tmp_path, capsys):
     path = tmp_path / "job.nc"
     path.write_text(IN_BOX, encoding="utf-8")
-    rc = cli.main([str(path), "--format", "json"])
+    empty_db = tmp_path / "empty.db"
+    empty_db.touch()
+    rc = cli.main([str(path), "--format", "json",
+                   "--db", str(empty_db)])
     payload = json.loads(capsys.readouterr().out)
     assert rc == 0
-    assert payload["verdict"] == "PASS"
+    # Empty library: the tool is unverified (WARN) and
+    # some checks SKIP; the verdict says WARN, never a
+    # bare PASS.
+    assert payload["verdict"] == "WARN"
     assert payload["plugins"]["model"]["id"] == "nestworks-c500"
     assert payload["machine_identity"]["brand"] == "NestWorks"
     checks = {c["id"]: c for c in payload["checks"]}

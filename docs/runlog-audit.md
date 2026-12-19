@@ -32,7 +32,7 @@ tool-length table) are recognised — four evidence classes:
 
 | 证据 / Evidence | 形状 / Shape | 备注 / Notes |
 |---|---|---|
-| TL0（每刀） / TL0 per tool | 散文 `TL0(Tn) = v`、附录表行 / prose lines and appendix rows | 探针即 T0；setter 慢触行、探针↔坯面差值行明确排除；散文与附录的重复读数按（刀号、值、日期相容）合并 / the probe is T0; setter slow-touch rows and probe-to-blank delta rows are explicitly excluded; prose/appendix duplicates merge on (tool, value, compatible date) |
+| TL0（每刀） / TL0 per tool | 散文 `TL0(Tn) = v`、附录表行 / prose lines and appendix rows | 探针即 T0；setter 慢触行、探针↔坯面差值行明确排除；散文与附录的重复读数按（刀号、值、日期与 session 相容）合并——同值不同场次是两条读数 / the probe is T0; setter slow-touch rows and probe-to-blank delta rows are explicitly excluded; prose/appendix duplicates merge on (tool, value, compatible date and session) -- the same value in two sessions is two readings |
 | G54 声明 / G54 statements | `G54 = (x, y, z)`、`G54 X/Y = a / b` | 只取 X/Y 判（容差 0.01，吸收位数差） / X/Y are judged (0.01 tolerance for decimal-place rounding) |
 | PRB 触发读数 / PRB trigger readings | `[PRB:X,Y,Z:1]` 原始式与汇编粗体括号式 / the raw and the compiled bold-bracket forms | 机器坐标；散文里已折算好的板架值**不作**读数 / machine coordinates; already-converted plate values in prose are **not** readings |
 | 报警事件 / Alarm events | 控制台 `ALARM:` 行、主轴报警提及 / console `ALARM:` lines, spindle-alarm mentions | 对"报警"类目的描述性提及与"零报警"否定式不算事件 / descriptive mentions of the alarm category and negated forms ("zero alarms") are not events |
@@ -150,12 +150,17 @@ with its TL0 in the registry:
 "tl0_anchor": { "tool_number": 3, "tl0": 5.10, "stickout_mm": 38.60 }
 ```
 
-此后审计把每支刀的**最新** TL0（日期优先、同日按文档序）
-换算成伸出长，出换算表，并可写成证据文件：
+此后审计把每支刀的**最新** TL0（日期优先、同日按文档序；
+无日期读数永不压过有日期读数、补录旧读数不盖新读数，
+无日期读数在报告中明示）换算成伸出长，出换算表，并可
+写成证据文件：
 
 The audit then converts every tool's **latest** TL0 (by
-date, then document order) into a stickout, prints the
-conversion table, and can write the evidence file:
+date, then document order; an undated reading never wins
+over a dated one and a backfilled old reading cannot
+displace a newer dated one, with undated readings stated in
+the report) into a stickout, prints the conversion table,
+and can write the evidence file:
 
 ```bash
 nccheck audit runlog.md --tl0-out stickout-evidence.json

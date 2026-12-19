@@ -328,8 +328,10 @@ class Registry:
     # unit mix-ups, which diverge by far more.
     arc_radius_tolerance: float = 0.1
     # Dotted config paths whose values are sentinel-magnitude
-    # placeholders (see sentinel_warnings); surfaced as WARN
-    # findings by the modal check so they ride every report.
+    # placeholders (see sentinel_warnings). from_data refuses
+    # such configs outright; this field remains as a defence
+    # for registries constructed programmatically, surfaced as
+    # WARN findings by the modal check.
     load_warnings: list[str] = field(default_factory=list)
     # 3D data (all optional in the JSON; checks degrade when absent)
     setter_centre: tuple[float, float] | None = None
@@ -410,7 +412,18 @@ class Registry:
         silently falsify the comparisons that judge a program.
         Coordinate-like values (frame offsets, centres, warn
         lines) need only be finite -- negative coordinates are
-        legitimate."""
+        legitimate. A sentinel-magnitude placeholder (>= 1e6,
+        a stand-in for "unknown") anywhere in the config is
+        likewise a load error naming its path: it must not
+        flow into checks as if it were a measured value."""
+        sentinels = sentinel_warnings(data)
+        if sentinels:
+            raise ValueError(
+                "sentinel-magnitude placeholder value(s) at "
+                + ", ".join(sentinels)
+                + "; replace with a measured value or omit the "
+                  "field (unknown values are declared by "
+                  "absence, never by a placeholder number)")
         d = data.get("defaults", {})
         nw = data["north_wall"]
         st = data["setter"]

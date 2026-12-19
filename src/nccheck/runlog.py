@@ -158,13 +158,17 @@ _PRB_BRACKET_RE = re.compile(r"PRB\s*\[([^\]]+)\]")
 def _merge_tl0(readings: list[Tl0Reading], new: Tl0Reading) -> None:
     """Append a TL0 reading, merging a duplicate of the same value
     for the same tool (prose and the appendix table repeat each
-    other): two records are the same reading when their dates are
-    compatible (equal, or one missing); the merged record keeps
-    whichever date/session is known."""
+    other): two records are the same reading when their dates
+    AND sessions are compatible (equal, or one missing); the
+    merged record keeps whichever date/session is known. The
+    same value measured in two different sessions is two
+    readings -- merging them would lose a drift context."""
     for old in readings:
         if old.tool == new.tool and abs(old.value - new.value) < 1e-9 \
                 and (old.date is None or new.date is None
-                     or old.date == new.date):
+                     or old.date == new.date) \
+                and (old.session is None or new.session is None
+                     or old.session == new.session):
             if old.date is None:
                 old.date = new.date
             if old.session is None:
@@ -354,6 +358,15 @@ def audit_runlog(log: RunLog, reg: Registry) -> AuditReport:
             line=a.line))
 
     # K anchor: convert the latest TL0 per tool to stickout.
+    # Latest means newest date (line order breaks same-date
+    # ties); an undated reading never wins over a dated one,
+    # and a backfilled old reading cannot displace a newer
+    # dated one wherever it sits in the file.
+    for tool in sorted(by_tool):
+        undated = sum(1 for r in by_tool[tool] if r.date is None)
+        if undated:
+            report.notes.append(t("audit.undated_tl0", tool=tool,
+                                  count=undated))
     if reg.tl0_anchor is not None:
         anchor = reg.tl0_anchor
         entries = []

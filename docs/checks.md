@@ -31,6 +31,13 @@ they never change with locale.
   **INFO** (finding level) = the basis of a verdict: which data
   tier was used, what was not covered.
 
+**总 verdict / Overall verdict**：FAIL > WARN > SKIP > PASS
+汇总——有 WARN 或 SKIP 的运行永不报裸 PASS；退出码仍只认
+FAIL（WARN/SKIP 退出 0）。
+The overall verdict aggregates FAIL > WARN > SKIP > PASS — a
+run with warnings or skipped checks never reports a bare
+PASS; the exit code stays FAIL-only (WARN/SKIP exit 0).
+
 目录 / Contents: [machine-identity](#machine-identity) ·
 [travel-box](#travel-box) · [setter-zone](#setter-zone) ·
 [z-floor](#z-floor) · [tool-data](#tool-data) ·
@@ -117,11 +124,17 @@ premise is wrong.
 Any endpoint outside the box (0.01 mm tolerance) fires it.
 With a Studio-verified frame the verdict is at full strength;
 for headerless hand-written files the frame is unconfirmed
-and the same trigger degrades to WARN, noted. Separately, a
-tool centre inside the box whose disc (at tool radius)
-overhangs the box edge is a WARN — surfacing passes legally
-overhang in open air, but you must confirm the overhang
-region is clear.
+and the same trigger degrades to WARN, noted. Frame
+verification requires a substantive header before the first
+move (at least two substantive blocks, one of them MACHINE,
+TOOL, or STOCK); a lone or trailing header block verifies
+nothing, and late TOOL/MACHINE/STOCK blocks never apply
+retroactively. Separately, a tool centre inside the box
+whose disc (at tool radius) overhangs the box edge is a WARN
+— surfacing passes legally overhang in open air, but you
+must confirm the overhang region is clear. Moves whose tool
+diameter is unknown WARN inside this check: their disc
+overhang is unverified, never a radius-zero pass.
 
 **严重度 / Severity.** 刀心出盒 = FAIL（坐标系未证实则
 WARN）；刀盘外伸 = WARN；无任何刀路 = SKIP。
@@ -419,8 +432,8 @@ IO）未被模拟，静默忽略会让后续结论建立在假前提上。坐标
 长并警告凸出无界。表头诚实（INFO/hint 级）：MAXFEEDRATE
 声明与正文实际最大 F 实质背离时给出两数（声明仍只作
 hint、不作上限）；TIME 缺失/为零、CAM 版本缺失/不可解析
-明示。config 中哨兵量级（>= 1,000,000）占位数值以 WARN
-点名键路径。
+明示。config 中哨兵量级（>= 1,000,000）占位数值在加载时拒绝
+并点名键路径（未知值以缺失声明，永不用占位数字）。
 **Code coverage, arcs, header honesty (v0.5.1).** Every G/M
 code is modeled, explicitly whitelisted as known-harmless, or
 warned by name (aggregated per code with count and first
@@ -443,7 +456,8 @@ diverging from the body's actual maximum F states both
 numbers (the declaration stays a hint, never a cap); missing
 or zero TIME and missing or unparseable CAM version are
 stated. Sentinel-magnitude config values (>= 1,000,000)
-warn by key path.
+are refused at load naming their key path (unknown values
+are declared by absence, never by a placeholder number).
 
 **已知但无动作/背离码（v0.5.2 起）。** 一类已知码的执行与文件
 所写不一致，在 Makera 方言下单独 WARN（其他方言仍按未建模
@@ -649,28 +663,37 @@ exists.
 不同）。登记的工位几何显示盒体北缘够不到横梁南面时，龙
 门侧判定整体不适用并以 INFO 写明（含未核区域：剖面数据
 以上的盒体、与机壳的侧向间隙）；够得到时按高度带判。没
-有登记主轴盒尺寸 → SKIP；没有带刀号的运动 → SKIP。
+有登记主轴盒尺寸 → SKIP；全文件无刀号但有运动 → WARN
+（扫掠未核实）；无运动 → SKIP。对刀仪判定用低段足迹耦
+合：下降段只在远离禁区处低位时不假 FAIL。
 Judged per tool (each tool's stickout differs). When the
 registered station geometry shows the box's north edge never
 reaches the beam's south face, the gantry side does not apply
 and an INFO says so (naming the unchecked regions: the box
 above the profile data, the housing side clearance); when it
 does reach, the height band is judged. No spindle-box
-dimensions registered → SKIP; no tool-numbered motion → SKIP.
+dimensions registered → SKIP; motion with no tool number
+anywhere in the file → WARN (sweep unverified); no motion
+at all → SKIP. Setter verdicts couple the low portion of a
+move to its footprint: a descent that only gets low away
+from the zone does not false-fail.
 
 **严重度 / Severity.** 取决于伸出长的数据层（见下表）：
 实测层判定是精确的（撞 = FAIL / 不撞 = 过）；公式层按容差
 带三态——带外撞实 = FAIL、带外不撞 = 证明无碰、带内会翻
 = WARN；下界层只能证明无碰或给 WARN「未核实」，永不在下
-界上 FAIL；无任何数据 = WARN「未核实」。
+界上 FAIL（下界层在龙门重叠时另 WARN 龙门适配未核实，
+盒高带无从确定）；无任何数据 = WARN「未核实」。
 Severity follows the stickout data tier (table below): the
 recorded tier is exact (hit = FAIL / clear = pass); the
 formula tier is three-state over its tolerance band —
 collision beyond the band = FAIL, clearance beyond the band
 = proven, verdict flips inside the band = WARN; the
 lower-bound tier can only prove clearance or WARN
-'unverified', never FAIL on a bound; no data at all = WARN
-'unverified'.
+'unverified', never FAIL on a bound (and, when the gantry
+overlaps, additionally WARNs that gantry fit is unverified
+because the box height band is undetermined); no data at
+all = WARN 'unverified'.
 
 **怎么办 / What to do.** FAIL：改刀路/摆位，或换短伸出长的
 装夹。WARN「估算/未核实」：给这支刀补一个实测伸出长（录

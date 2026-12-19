@@ -58,7 +58,10 @@ non-positive `TOOL` dimensions read as unrecorded.
 
 没有表头的手写文件（探测、激光等）照样能查，但坐标系无法
 确认：几何结论按未证实坐标系降级（如 travel-box 的出盒由
-FAIL 降为 WARN 并注明）。
+FAIL 降为 WARN 并注明）。坐标系核实须首个移动前有实质表
+头（至少两个实质块、其一为 MACHINE/TOOL/STOCK）；孤行或
+尾部表头块不核实任何东西，迟到的 TOOL/MACHINE/STOCK 块
+不回溯生效。
 
 All text inputs (NC programs, JSON config/plugins, CLI JSON
 arguments) are decoded as UTF-8 with optional BOM
@@ -72,7 +75,11 @@ identically with or without a byte-order mark.
 Headerless hand-written files (probing, laser, …) are still
 checked, but their frame is unconfirmed: geometric verdicts
 degrade accordingly (e.g. travel-box out-of-box drops from
-FAIL to WARN, noted).
+FAIL to WARN, noted). Frame verification requires a
+substantive header before the first move (at least two
+substantive blocks, one of them MACHINE, TOOL, or STOCK); a
+lone or trailing header block verifies nothing, and late
+TOOL/MACHINE/STOCK blocks never apply retroactively.
 
 **Z1 与 Z1 Pro 在文件里不可区分**：真实 Studio 导出的
 `MACHINE` 块对两台机器都写同一个 `id` 与机器名。任何按文
@@ -170,17 +177,27 @@ are likewise an error.
   confused. The record's `id` is the library cutter UUID
   (brace-wrapped) and is the preferred join key.
 - **几何完整性明示**：刀路节点按 UUID 连不上（部分或全
-  部、无场景亦然）、二进制顶点非有限、场景 UUID 重复，
-  都在 project-data 里 WARN 并计数——残缺几何不得静默
-  PASS。非有限顶点连同其线段对丢弃（只丢单点会让后续配
-  对错位、凭空造段）。
+  部、无场景亦然）、二进制顶点非有限、场景 UUID 重复、
+  索引块与存的顶点对不上、绘制模式非 GL_LINES，都在
+  project-data 里 WARN 并计数——残缺或可能错位的几何不
+  得静默 PASS。非有限顶点连同其线段对丢弃（只丢单点会
+  让后续配对错位、凭空造段）；索引/模式不符时顶点按存
+  储序降级读取。容器条目数、条目解压大小、场景深度与
+  节点数设上限，超限干净拒绝（退出码 2），不耗尽内存或
+  递归。
   **Geometry completeness is stated**: toolpath nodes that
   fail to join by UUID (partially or wholly, with or without
   a scene), non-finite binary vertices, and duplicated scene
-  UUIDs all WARN with counts in project-data -- incomplete
+  UUIDs, index blobs that do not describe the stored
+  vertices, and non-GL_LINES draw modes all WARN with counts
+  in project-data -- incomplete or possibly-misaligned
   geometry never passes silently. A non-finite vertex is
   dropped with its segment pair (dropping one vertex alone
-  would shift later pairs and invent segments).
+  would shift later pairs and invent segments); index/mode
+  mismatches degrade to stored-order reading. Container
+  entry count, uncompressed entry size, scene depth, and
+  node count are capped; over-cap files are refused cleanly
+  (exit 2), never by exhausting memory or recursion.
 - **坯料块与材料规格**：CAM 实际用的是工程坯料块
   （`stStockInfo`）；它与材料规格（`materialspec`）不一致
   时以坯料块为准并出 INFO 说明。

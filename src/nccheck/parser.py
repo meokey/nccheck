@@ -275,7 +275,14 @@ def scan_declared_machine(text: str) -> DeclaredMachine | None:
     for raw in text.splitlines():
         stripped = raw.strip()
         if _is_header_line(stripped):
-            _parse_header_line(stripped, prog)
+            _parse_header_line(stripped, prog, before_motion=True)
+            continue
+        # A header block after program code has started is not
+        # the file's declaration header; it must not drive
+        # plugin selection (or frame verification) retroactively.
+        code = _strip_paren_comments(raw).split(";", 1)[0].strip()
+        if code and not code.startswith("%"):
+            break
     return prog.machine
 
 
@@ -335,6 +342,15 @@ class Program:
     material_name: str | None = None
     unit_header: str | None = None
     has_header: bool = False
+    # Substantive header block kinds (MACHINE / TOOL / STOCK /
+    # CAM / UNIT / SCHEMA) seen before the first motion
+    # segment. Frame verification rests on these, never on any
+    # single header line anywhere in the file: a lone or
+    # trailing block (a TIME estimate at end of file, a forged
+    # line) must not upgrade travel/spindle severity from
+    # WARN to FAIL.
+    header_blocks_before_motion: set[str] = field(
+        default_factory=set)
     # MAXFEEDRATE header value: the file's own declared feed
     # ceiling, recorded as a hint only. Its exact meaning (a
     # file-level cap vs an echo of the CAM library's per-model
@@ -467,10 +483,16 @@ class Program:
 
     @property
     def frame_verified(self) -> bool:
-        """Studio CAM files (with header) use plate coordinates directly."""
+        """Studio CAM files use plate coordinates directly, but
+        only a substantive header before the first move proves
+        the file is one: at least two substantive blocks, one
+        of them MACHINE, TOOL, or STOCK, all before any motion
+        segment."""
         if self.frame_override is not None:
             return self.frame_override
-        return self.has_header
+        blocks = self.header_blocks_before_motion
+        return len(blocks) >= 2 and bool(
+            blocks & {"MACHINE", "TOOL", "STOCK"})
 
     def tool_centre_bounds(self) -> tuple[float, float, float, float] | None:
         xs: list[float] = []
@@ -508,7 +530,8 @@ def _is_header_line(stripped: str) -> bool:
     return stripped.startswith(";@MKR|") or stripped.startswith("@MKR|")
 
 
-def _parse_header_line(line: str, prog: Program) -> None:
+def _parse_header_line(line: str, prog: Program,
+                       before_motion: bool = False) -> None:
     if line.startswith(";"):
         line = line[1:]  # drop leading ';'
     parts = [p.strip() for p in line.split("|")]
@@ -516,6 +539,9 @@ def _parse_header_line(line: str, prog: Program) -> None:
         return
     prog.has_header = True
     kind = parts[1]
+    if before_motion and kind in ("MACHINE", "TOOL", "STOCK",
+                                  "CAM", "UNIT", "SCHEMA"):
+        prog.header_blocks_before_motion.add(kind)
     kv = {}
     for p in parts[2:]:
         if "=" in p:
@@ -549,12 +575,22 @@ def _parse_header_line(line: str, prog: Program) -> None:
             stickout=positive("sticklength"),
             tool_id=kv.get("id") or None,
         )
-        if th.number is not None:
+        # A TOOL block arriving after that tool has already
+        # moved must not retroactively supply its diameter or
+        # stickout to the earlier segments; a block for a tool
+        # not yet used (multi-tool files declare later tools
+        # mid-file) is still honoured.
+        if th.number is not None and \
+                th.number not in prog.tools_used and not any(
+                    s.tool == th.number for s in prog.segments):
             prog.tools[th.number] = th
     elif kind == "MACHINE":
-        prog.machine = declared_machine_nc(kv.get("id"),
-                                           kv.get("name"))
-    elif kind == "STOCK":
+        # Only the declaration header (before any motion) names
+        # the machine; a late block must not rebind identity.
+        if before_motion:
+            prog.machine = declared_machine_nc(kv.get("id"),
+                                               kv.get("name"))
+    elif kind == "STOCK" and before_motion:
         stock = {}
         for dim in ("length", "width", "height"):
             if dim not in kv:
@@ -714,7 +750,8 @@ def parse_program(text: str, g54_offset: tuple[float, float],
             prog.has_thumbnail = True
             continue
         if _is_header_line(stripped):
-            _parse_header_line(stripped, prog)
+            _parse_header_line(stripped, prog,
+                               before_motion=not prog.segments)
             continue
         if stripped.startswith("%"):
             continue

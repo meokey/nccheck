@@ -43,7 +43,7 @@ import json
 import math
 import struct
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .checks import (CheckResult, Options, check_machine_identity,
@@ -71,6 +71,18 @@ _PLATE_CHECKS = ["travel-box", "setter-zone", "north-overhang",
 
 class MksError(Exception):
     """A project file cannot be read or fails a format gate."""
+
+
+# Resource caps for untrusted containers: a third-party .mks
+# must be refused cleanly (MksError, exit 2), never exhaust
+# memory or the Python recursion limit. The caps sit far above
+# real Studio output (project JSON is kilobytes-to-megabytes;
+# the binary scene of a dense 3D job is the only large entry).
+MAX_PRJ_BYTES = 64 * 1024 * 1024
+MAX_BIN_BYTES = 512 * 1024 * 1024
+MAX_ZIP_ENTRIES = 1024
+MAX_SCENE_DEPTH = 128
+MAX_SCENE_NODES = 1_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +116,7 @@ class _Reader:
     def __init__(self, data: bytes):
         self.data = data
         self.off = 0
+        self.nodes = 0
 
     def _need(self, n: int):
         if self.off + n > len(self.data):
@@ -164,7 +177,16 @@ class _Node:
     axis_items: list = field(default_factory=list)
 
 
-def _read_node(r: _Reader) -> _Node:
+def _read_node(r: _Reader, depth: int = 0) -> _Node:
+    if depth > MAX_SCENE_DEPTH:
+        raise MksError(
+            f"scene graph nested deeper than {MAX_SCENE_DEPTH} "
+            f"levels; refusing to recurse further")
+    r.nodes += 1
+    if r.nodes > MAX_SCENE_NODES:
+        raise MksError(
+            f"scene graph holds more than {MAX_SCENE_NODES} "
+            f"nodes; refusing to parse further")
     name = r.string()
     uuid = r.string()
     matrix = r.floats(16)
@@ -205,8 +227,10 @@ def _read_node(r: _Reader) -> _Node:
             r.blob()
     node = _Node(name, uuid, matrix, node_type, mode, positions,
                  indices)
-    node.children = [_read_node(r) for _ in range(n_children)]
-    node.axis_items = [_read_node(r) for _ in range(n_axis)]
+    node.children = [_read_node(r, depth + 1)
+                     for _ in range(n_children)]
+    node.axis_items = [_read_node(r, depth + 1)
+                       for _ in range(n_axis)]
     return node
 
 
@@ -264,21 +288,30 @@ def _mat_mul(a: tuple, b: tuple) -> tuple:
 
 def _node_points(node: _Node, world: tuple):
     """World-frame vertices of one toolpath node, in stored order,
-    plus the count of non-finite vertices dropped.
+    the count of non-finite vertices dropped, and a set of
+    geometry-semantics problems ('index' / 'mode').
 
-    The vertex order follows the index blob when it is present and
-    non-trivial; the draw mode is GL_LINES (consecutive pairs) for
-    computed toolpaths. Binary float32 vertices are not sanitised
-    by the JSON _num gate, so a NaN/Inf vertex (or a NaN node
-    matrix) would otherwise reach the checks, where every
-    comparison against it is false and it passes silently. A
-    pair containing a non-finite vertex is dropped whole --
+    The vertex order follows the index blob when it is a
+    permutation of the stored vertices; an index blob that does
+    not describe the vertices (wrong count, out-of-range entry)
+    or a draw mode other than GL_LINES means the stored order
+    may not be the toolpath order -- the vertices are still
+    read in stored order (degraded), but the caller warns
+    instead of letting possibly-misaligned geometry pass in
+    silence. Binary float32 vertices are not sanitised by the
+    JSON _num gate, so a NaN/Inf vertex (or a NaN node matrix)
+    would otherwise reach the checks, where every comparison
+    against it is false and it passes silently. A pair
+    containing a non-finite vertex is dropped whole --
     dropping one vertex alone would shift every later pair out
     of alignment and invent segments the file never stored."""
     raw = node.positions
     n = len(raw) // 12
+    problems: set[str] = set()
+    if node.mode not in (0, 1):
+        problems.add("mode")
     if n == 0:
-        return [], 0
+        return [], 0, problems
     flat = struct.unpack_from(f"<{n * 3}f", raw, 0)
     pts = [(flat[i], flat[i + 1], flat[i + 2])
            for i in range(0, n * 3, 3)]
@@ -286,8 +319,10 @@ def _node_points(node: _Node, world: tuple):
     if len(idx_raw) >= 4:
         count = len(idx_raw) // 4
         idx = struct.unpack_from(f"<{count}I", idx_raw, 0)
-        if count == n and sorted(idx) != list(range(n)):
-            pts = [pts[i] for i in idx if 0 <= i < n]
+        if count != n or any(i >= n for i in idx):
+            problems.add("index")
+        elif sorted(idx) != list(range(n)):
+            pts = [pts[i] for i in idx]
     if world != _IDENTITY:
         m = world
         pts = [(m[0] * x + m[4] * y + m[8] * z + m[12],
@@ -304,7 +339,7 @@ def _node_points(node: _Node, world: tuple):
             dropped += len(bad)
             continue
         kept.extend(pair)
-    return kept, dropped
+    return kept, dropped, problems
 
 
 def _collect_toolpaths(root: _Node):
@@ -383,6 +418,11 @@ class Operation:
     # wins the join; the ambiguity is reported, never silent).
     nonfinite_vertices: int = 0
     duplicate_uuids: list = field(default_factory=list)
+    # Nodes whose index blob / draw mode do not describe the
+    # stored vertices as GL_LINES pairs (geometry read in
+    # stored order, degraded, and warned about).
+    index_mismatch_nodes: int = 0
+    mode_mismatch_nodes: int = 0
     notes: list = field(default_factory=list)    # (severity, catalog key, kwargs)
 
 
@@ -438,15 +478,40 @@ def load_project(path: Path) -> Project:
     if path.suffix.lower() == ".mks":
         try:
             archive = zipfile.ZipFile(path)
-        except zipfile.BadZipFile as exc:
+        except (zipfile.BadZipFile, OSError) as exc:
             raise MksError(f"not a readable .mks (ZIP) file: {exc}")
-        names = set(archive.namelist())
-        if "makera.prj" not in names:
+        infos = archive.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise MksError(
+                f"the .mks container holds {len(infos)} entries "
+                f"(cap {MAX_ZIP_ENTRIES}); refusing to parse it")
+        by_name = {info.filename: info for info in infos}
+        if "makera.prj" not in by_name:
             raise MksError("the .mks container has no makera.prj entry")
-        prj_raw = archive.read("makera.prj")
-        if "makera.bin" in names:
-            bin_data = archive.read("makera.bin")
+
+        def _read_entry(name: str, cap: int) -> bytes:
+            info = by_name[name]
+            if info.file_size > cap:
+                raise MksError(
+                    f"the .mks entry {name} is {info.file_size} "
+                    f"bytes uncompressed (cap {cap}); refusing "
+                    f"to read it")
+            try:
+                return archive.read(name)
+            except (zipfile.BadZipFile, OSError, RuntimeError) \
+                    as exc:
+                raise MksError(
+                    f"cannot read .mks entry {name}: {exc}"
+                ) from None
+
+        prj_raw = _read_entry("makera.prj", MAX_PRJ_BYTES)
+        if "makera.bin" in by_name:
+            bin_data = _read_entry("makera.bin", MAX_BIN_BYTES)
     else:
+        if path.stat().st_size > MAX_PRJ_BYTES:
+            raise MksError(
+                f"project file is {path.stat().st_size} bytes "
+                f"(cap {MAX_PRJ_BYTES}); refusing to read it")
         prj_raw = path.read_bytes()
     try:
         doc = json.loads(prj_raw.decode("utf-8-sig"))
@@ -577,9 +642,13 @@ def _parse_operation(raw: dict, setup_name: str, setup_uuid: str,
             op.missing_nodes += 1
             continue
         node, world = hit
-        node_points, dropped = _node_points(node, world)
+        node_points, dropped, problems = _node_points(node, world)
         points.extend(node_points)
         op.nonfinite_vertices += dropped
+        if "index" in problems:
+            op.index_mismatch_nodes += 1
+        if "mode" in problems:
+            op.mode_mismatch_nodes += 1
     op.points = points
     op.n_vertices = len(points)
     if points:
@@ -616,6 +685,14 @@ def _parse_operation(raw: dict, setup_name: str, setup_uuid: str,
             {"op": op.name,
              "uuids": ", ".join(op.duplicate_uuids[:3]),
              "count": len(op.duplicate_uuids)}))
+    if op.index_mismatch_nodes:
+        op.notes.append((
+            "WARN", "mks.index_mismatch",
+            {"op": op.name, "count": op.index_mismatch_nodes}))
+    if op.mode_mismatch_nodes:
+        op.notes.append((
+            "WARN", "mks.mode_mismatch",
+            {"op": op.name, "count": op.mode_mismatch_nodes}))
     return op
 
 
@@ -727,19 +804,12 @@ def run_operation_checks(op: Operation, project: Project,
     SKIP results with the reason recorded. The stock thickness comes
     from the project's stock block unless the caller overrode it."""
     if opts.stock_thickness is None and project.stock is not None:
-        opts = Options(
-            stock_thickness=project.stock[2],
-            stock_source=t("cli.stock_project"),
-            skin_allowance=opts.skin_allowance,
-            setter_margin=opts.setter_margin,
-            blank_north=opts.blank_north,
-            blank_east=opts.blank_east,
-            blank_west=opts.blank_west,
-            blank_polygon=opts.blank_polygon,
-            min_tool_y=opts.min_tool_y,
-            obstacles=opts.obstacles,
-            gantry_margin=opts.gantry_margin,
-            tool_oal=opts.tool_oal)
+        # dataclasses.replace, never a hand-copied field list:
+        # a copied list silently drops every field added later
+        # (arc_radius_tolerance was already missing here).
+        opts = replace(
+            opts, stock_thickness=project.stock[2],
+            stock_source=t("cli.stock_project"))
     placed = placement is not None and op.setup_index == 0
     results: dict[str, CheckResult] = {}
 
@@ -755,6 +825,8 @@ def run_operation_checks(op: Operation, project: Project,
         "missing_nodes": op.missing_nodes,
         "nonfinite_vertices": op.nonfinite_vertices,
         "duplicate_uuids": op.duplicate_uuids,
+        "index_mismatch_nodes": op.index_mismatch_nodes,
+        "mode_mismatch_nodes": op.mode_mismatch_nodes,
         "zmin": op.zmin,
         "end_depth": op.end_depth,
         "step_down": op.tool.step_down if op.tool else None,
@@ -767,20 +839,11 @@ def run_operation_checks(op: Operation, project: Project,
     if placed and op.points:
         prog = _op_program(op, project.stock, placement,
                            project.machine_identity)
-        popts = Options(
-            stock_thickness=opts.stock_thickness,
-            stock_source=opts.stock_source,
-            skin_allowance=opts.skin_allowance,
-            setter_margin=opts.setter_margin,
+        popts = replace(
+            opts,
             blank_north=placement[1] + project.stock[1]
             if project.stock else opts.blank_north,
-            blank_east=opts.blank_east,
-            blank_west=placement[0],
-            blank_polygon=opts.blank_polygon,
-            min_tool_y=opts.min_tool_y,
-            obstacles=opts.obstacles,
-            gantry_margin=opts.gantry_margin,
-            tool_oal=opts.tool_oal)
+            blank_west=placement[0])
         for r in run_checks(prog, reg, lib, popts):
             results[r.check_id] = r
     else:
@@ -888,7 +951,9 @@ def run_project_checks(project: Project, reg: Registry,
         for r in results:
             if r.status == "FAIL":
                 verdict = "FAIL"
-            elif r.status == "WARN" and verdict == "PASS":
+            elif r.status == "WARN" and verdict in ("PASS", "SKIP"):
                 verdict = "WARN"
+            elif r.status == "SKIP" and verdict == "PASS":
+                verdict = "SKIP"
         per_op.append((op, results, verdict))
     return per_op, check_tool_consistency(project)
