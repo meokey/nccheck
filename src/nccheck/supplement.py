@@ -33,11 +33,11 @@ no recorded source.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from .i18n import t
+from .validate import loads_json, require_finite
 
 # Recognised tool kinds. Anything else in a supplement entry is an
 # unknown kind: reported, never guessed.
@@ -54,6 +54,14 @@ class OalEntry:
     # not declare one (the checks then read it as 'cutter').
     kind: str | None = None
 
+    def __post_init__(self):
+        # Same gate as the file loader, for programmatic entries:
+        # a non-finite oal_mm would make the formula stickout
+        # NaN and silently falsify spindle-box comparisons.
+        if self.oal_mm is not None:
+            self.oal_mm = require_finite(
+                "oal_mm", self.oal_mm, minimum=0.0, exclusive=True)
+
     def describe(self) -> str:
         src = t("supp.oal_src", source=self.source) if self.source else ""
         if self.oal_mm is None:
@@ -62,8 +70,22 @@ class OalEntry:
 
 
 def load_oal_supplement(path: str | Path) -> dict[int, OalEntry]:
-    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    """Load the supplement. An oal_mm must be a finite number
+    > 0 and the file must not carry NaN/Infinity literals: a
+    non-finite overall length would turn the formula stickout
+    estimate NaN and silently falsify every spindle-box
+    comparison. Violations raise ValueError naming the entry;
+    the CLI reports them and exits 2."""
+    data = loads_json(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"tool supplement {path}: top level must be a JSON "
+            f"object")
     tools = data.get("tools", data)
+    if not isinstance(tools, dict):
+        raise ValueError(
+            f"tool supplement {path}: 'tools' must be a JSON "
+            f"object keyed by tool number")
     out: dict[int, OalEntry] = {}
     for key, val in tools.items():
         if key.startswith("_"):
@@ -75,10 +97,14 @@ def load_oal_supplement(path: str | Path) -> dict[int, OalEntry]:
                     f"tool supplement entry {key!r} declares neither "
                     f"oal_mm nor kind")
             out[number] = OalEntry(
-                float(val["oal_mm"]) if "oal_mm" in val else None,
+                require_finite(f"tools.{key}.oal_mm", val["oal_mm"],
+                               minimum=0.0, exclusive=True)
+                if "oal_mm" in val else None,
                 val.get("source"),
                 str(val["kind"]) if val.get("kind") is not None
                 else None)
         else:
-            out[number] = OalEntry(float(val))
+            out[number] = OalEntry(require_finite(
+                f"tools.{key}.oal_mm", val,
+                minimum=0.0, exclusive=True))
     return out

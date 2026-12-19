@@ -52,13 +52,13 @@ partially.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
 from .parser import DeclaredMachine
 from .registry import (MachineIdentity, PluginChain, Registry,
                        identity_from_block)
+from .validate import loads_json
 
 TOOL_DIR = Path(__file__).resolve().parents[2]
 CONFIG_DIR = TOOL_DIR / "config"
@@ -85,10 +85,12 @@ class PluginError(Exception):
 
 def _read_json(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = loads_json(path.read_text(encoding="utf-8-sig"))
     except OSError as exc:
         raise PluginError(f"{path}: cannot read file ({exc})")
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
+        # JSONDecodeError, plus the finite gate's refusal of
+        # NaN/Infinity literals in safety-bearing config.
         raise PluginError(f"{path}: invalid JSON ({exc})")
     if not isinstance(data, dict):
         raise PluginError(f"{path}: top level must be a JSON object")
@@ -186,9 +188,23 @@ def _load_model_data(path: Path) -> tuple[dict, MachineIdentity]:
     return data, ident
 
 
+def _registry_from(path: Path, build) -> Registry:
+    """Build a Registry, wrapping validation failures as
+    PluginError naming the file (the CLI exits 2 on those; a
+    bare ValueError/KeyError from a malformed config would be a
+    traceback, and a non-finite or inverted safety value must
+    never load partially)."""
+    try:
+        return build()
+    except PluginError:
+        raise
+    except (ValueError, KeyError, TypeError, IndexError) as exc:
+        raise PluginError(f"{path}: {exc}") from None
+
+
 def _model_registry(path: Path) -> Registry:
     data, ident = _load_model_data(path)
-    reg = Registry.from_data(data)
+    reg = _registry_from(path, lambda: Registry.from_data(data))
     reg.plugin_chain = PluginChain(
         model_id=path.stem, model_path=path, binding="model",
         declared_model=ident.label())
@@ -264,7 +280,7 @@ def _unit_registry(path: Path, model_dirs: list[Path]) -> Registry:
         "unit plugin is incomplete and no model plugin base "
         "supplies the rest" if base_data is None else
         "resolved registry is incomplete")
-    reg = Registry.from_data(merged)
+    reg = _registry_from(path, lambda: Registry.from_data(merged))
     reg.plugin_chain = PluginChain(
         unit_id=path.stem, unit_path=path, model_id=model_id,
         model_path=model_path, binding=binding,
@@ -289,8 +305,7 @@ def load_config_path(path: str | Path,
         return _model_registry(path)
     if path.parent.name == "units" or "extends" in _read_json(path):
         return _unit_registry(path, dirs)
-    reg = Registry.load(path)
-    return reg
+    return _registry_from(path, lambda: Registry.load(path))
 
 
 # ---------------------------------------------------------- selection
@@ -376,9 +391,10 @@ def resolve_registry(selection: str | None = None, *,
         raise _ambiguous("the default selection", units)
 
     if LEGACY_PRIVATE.is_file():
-        return Registry.load(LEGACY_PRIVATE)
+        return _registry_from(
+            LEGACY_PRIVATE, lambda: Registry.load(LEGACY_PRIVATE))
     example = _find_model(EXAMPLE_MODEL_ID, base_model_dirs)
     if example is not None:
         return _model_registry(example)
-    reg = Registry.load(LEGACY_EXAMPLE)
-    return reg
+    return _registry_from(
+        LEGACY_EXAMPLE, lambda: Registry.load(LEGACY_EXAMPLE))

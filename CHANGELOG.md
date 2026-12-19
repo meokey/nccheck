@@ -1,5 +1,51 @@
 # Changelog / 变更记录
 
+## v0.5.2 — 2026-12-19
+
+- **消息/控制台行与安全输入校验（安全面）**：M117/M118 消
+  息行与 $ 控制台指令行整行跳过词解析（仅记录事件/行卫生
+  警告），坐标样文本不再污染模态位置/F/待换刀号；G28/G30
+  中间点固定按快速横移记录。CLI 浮点参数、登记册数值、
+  OAL 补充文件、表头 STOCK 尺寸过单一有限/范围校验入口：
+  NaN/Infinity（含 JSON 字面量）、负余量、区间倒置、profile
+  未排序即点名参数退出 2；坐标类负值合法。.mks：节点缺失
+  （部分/无场景）即 WARN、二进制非有限顶点成对丢弃并计数
+  报告、重复 UUID 点名报告。
+  **Message/console lines and safety-input validation**:
+  M117/M118 message lines and $ console-directive lines skip
+  word parsing entirely (recorded as event / line-hygiene
+  warning only), so coordinate-shaped text no longer pollutes
+  modal position, feed, or the pending tool; a G28/G30
+  intermediate point is always the rapid traverse it is. CLI
+  float arguments, registry values, the OAL supplement, and
+  header STOCK dimensions pass one finite/range gate:
+  NaN/Infinity (JSON literals included), negative margins,
+  inverted intervals, and unsorted profile points exit 2
+  naming the parameter; negative coordinates stay legitimate.
+  .mks: missing nodes (partial, or no scene) WARN, non-finite
+  binary vertices are dropped with their segment pairs and
+  counted, duplicated UUIDs are reported by name.
+
+- **已知但无动作/背离码 WARN**：一类已知码的执行与文件所写
+  不一致，在 Makera 方言下单独点名（其他方言仍按未建模码
+  报）：M331.3/M332.3、M490.4/.5 机器侧无动作；M496 A≠B 时
+  B 值施加到 A 轴（Studio 的 A=B 不受影响）；M220 超出
+  10–200%、M223 超出 50–200% 静默钳制（S0 不停机）；M801
+  集尘语义存疑（实际驱动控制盒风扇，集尘是 M851）。倍率/
+  输出码的 S 词不再误读为转速。JSON 报告带
+  `divergent_codes` 事实。
+  **Known-but-divergent code warnings**: known codes whose
+  execution disagrees with the file are named separately on
+  the Makera dialect (elsewhere still plain unmodeled):
+  M331.3/M332.3 and M490.4/.5 have no machine-side effect;
+  M496 with A≠B applies B to the A axis (Studio's A=B is
+  unaffected); M220 outside 10-200% and M223 outside 50-200%
+  are silently clamped (S0 does not stop the machine); M801
+  vacuum semantics are in doubt (it drives the control-box
+  fan; dust collection is M851). S words on override/output
+  codes are no longer misread as rpm. JSON reports carry
+  `divergent_codes` facts.
+
 ## v0.5.1 — 2026-12-14
 
 - **未知 G/M 码不再静默忽略**（#15，安全面）：每个码要么

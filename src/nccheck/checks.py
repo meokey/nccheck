@@ -21,6 +21,7 @@ from .library import Library
 from .parser import Program, Segment
 from .registry import Registry
 from .supplement import NON_ROTATING_KINDS, TOOL_KINDS, OalEntry
+from .validate import require_finite
 
 EPS = 0.01  # boundary tolerance (mm): measurement/rounding noise
 MAX_LISTED = 3  # individual findings listed per violation class
@@ -57,13 +58,26 @@ class CheckResult:
 @dataclass
 class Obstacle:
     """A declared per-job obstacle: an axis-aligned footprint in plate
-    coordinates plus the height of its top above the plate top."""
+    coordinates plus the height of its top above the plate top.
+    Coordinates may be negative (an obstacle can overhang the
+    plate edge) and a top at or below the plate is reported by
+    the gantry check, but every value must be finite: a NaN
+    footprint would intersect nothing and pass silently.
+    Footprint interval order is validated where the user
+    declares it (the CLI), since the gantry check also builds
+    the blank itself as an obstacle from edge coordinates."""
     name: str
     xmin: float
     ymin: float
     xmax: float
     ymax: float
     top: float
+
+    def __post_init__(self):
+        for field_name in ("xmin", "ymin", "xmax", "ymax", "top"):
+            setattr(self, field_name, require_finite(
+                f"obstacle {self.name!r} {field_name}",
+                getattr(self, field_name)))
 
 
 @dataclass
@@ -85,6 +99,53 @@ class Options:
     # Arc radius-consistency tolerance override (mm); None uses
     # the registry's defaults.arc_radius_tolerance_mm.
     arc_radius_tolerance: float | None = None
+
+    def __post_init__(self):
+        """Finite/range gate for job options, whichever surface
+        built them (CLI flags, project placement, library use):
+        stock thickness must be > 0, allowances and margins
+        >= 0, and coordinate-like values (blank edges, minimum
+        tool Y, polygon points) finite -- negative coordinates
+        are legitimate, NaN is not. Violations raise ValueError
+        naming the option; the CLI exits 2 on them."""
+        def check(name, minimum=None, exclusive=False):
+            value = getattr(self, name)
+            if value is not None:
+                setattr(self, name, require_finite(
+                    name, value, minimum=minimum,
+                    exclusive=exclusive))
+
+        check("stock_thickness", minimum=0.0, exclusive=True)
+        check("skin_allowance", minimum=0.0)
+        check("setter_margin", minimum=0.0)
+        check("gantry_margin", minimum=0.0)
+        check("arc_radius_tolerance", minimum=0.0)
+        check("blank_north")
+        check("blank_east")
+        check("blank_west")
+        check("min_tool_y")
+        if self.blank_east is not None and \
+                self.blank_west > self.blank_east:
+            raise ValueError(
+                f"blank_west ({self.blank_west:g}) must be <= "
+                f"blank_east ({self.blank_east:g})")
+        if self.blank_polygon is not None:
+            points = []
+            for i, point in enumerate(self.blank_polygon):
+                try:
+                    x_raw, y_raw = point
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"blank_polygon[{i}] must be an [x, y] "
+                        f"pair, got {point!r}") from None
+                points.append([
+                    require_finite(f"blank_polygon[{i}][0]", x_raw),
+                    require_finite(f"blank_polygon[{i}][1]", y_raw)])
+            if points and len(points) < 3:
+                raise ValueError(
+                    f"blank_polygon needs at least 3 points, got "
+                    f"{len(points)}")
+            self.blank_polygon = points or None
 
 
 @dataclass
@@ -963,7 +1024,74 @@ def _check_header_honesty(prog: Program, res: CheckResult) -> None:
                           version=prog.cam_version or "-"))
 
 
-def _check_unmodeled_codes(prog: Program, res: CheckResult) -> None:
+# Known-but-divergent codes, judged only on the dialect they
+# were observed on (registry brand Makera). Values are the
+# applied override ranges in percent.
+_DIVERGENT_NOOP = frozenset({331.3, 332.3, 490.4, 490.5})
+_DIVERGENT_OVERRIDE = {220.0: (10, 200), 223.0: (50, 200)}
+
+
+def _check_divergent_codes(prog: Program, reg: Registry,
+                           res: CheckResult) -> set[str]:
+    """Known codes whose execution diverges from the file.
+
+    A subclass of the unmodeled-code warning for codes the
+    checker understands but the machine does not honour as
+    written: silent no-ops, a parameter applied to the wrong
+    axis, override values silently clamped, an output whose
+    label and function disagree. Returns the code labels this
+    check handled, so the generic unmodeled warning does not
+    repeat them. Off-dialect (registry identity is not the
+    observed one) nothing is handled and the codes warn as
+    plain unmodeled, exactly as before.
+    """
+    if (reg.identity.brand or "").lower() != "makera":
+        return set()
+    handled: set[str] = set()
+    noop: dict[str, dict] = {}
+    m801: dict | None = None
+    for fact in prog.divergent_facts:
+        value, code, line = fact["value"], fact["code"], fact["line"]
+        handled.add(code)
+        if value in _DIVERGENT_NOOP:
+            entry = noop.setdefault(
+                code, {"count": 0, "first_line": line})
+            entry["count"] += 1
+        elif 496.0 <= value < 497.0:
+            a, b = fact["a"], fact["b"]
+            if a is not None and b is not None and a != b:
+                res.add("WARN",
+                        t("modal.divergent_m496", code=code,
+                          a=f"{a:g}", b=f"{b:g}"),
+                        line)
+        elif value in _DIVERGENT_OVERRIDE:
+            lo, hi = _DIVERGENT_OVERRIDE[value]
+            s = fact["s"]
+            if s is not None and not lo <= s <= hi:
+                res.add("WARN",
+                        t("modal.divergent_override", code=code,
+                          value=f"{s:g}", lo=lo, hi=hi),
+                        line)
+        elif value == 801.0:
+            if m801 is None:
+                m801 = {"count": 0, "first_line": line}
+            m801["count"] += 1
+    for code in sorted(noop, key=lambda c: noop[c]["first_line"]):
+        entry = noop[code]
+        res.add("WARN",
+                t("modal.divergent_noop", code=code,
+                  count=entry["count"]),
+                entry["first_line"])
+    if m801 is not None:
+        res.add("WARN",
+                t("modal.divergent_m801", code="M801",
+                  count=m801["count"]),
+                m801["first_line"])
+    return handled
+
+
+def _check_unmodeled_codes(prog: Program, res: CheckResult,
+                           handled: set[str] | None = None) -> None:
     """Unknown G/M codes warn loudly, aggregated by code.
 
     The parser classifies every code as modeled, whitelisted
@@ -974,8 +1102,11 @@ def _check_unmodeled_codes(prog: Program, res: CheckResult) -> None:
     file has moved away from, and the report must not present
     those verdicts as clean.
     """
-    codes = sorted(prog.unmodeled_codes.items(),
-                   key=lambda kv: kv[1]["first_line"])
+    codes = sorted(
+        ((label, entry) for label, entry
+         in prog.unmodeled_codes.items()
+         if label not in (handled or set())),
+        key=lambda kv: kv[1]["first_line"])
     for label, entry in codes[:12]:
         res.add("WARN",
                 t("modal.unmodeled_code", code=label,
@@ -1084,6 +1215,7 @@ def _check_wcs_inventory(prog: Program, reg: Registry,
 def check_modal(prog: Program, reg: Registry,
                 opts: Options | None = None) -> CheckResult:
     res = CheckResult("modal", t("title.modal"))
+    handled: set[str] = set()
     if prog.saw_g20:
         res.add("FAIL", t("modal.g20"))
     elif not prog.saw_g21 and (prog.unit_header or "").lower() != "mm":
@@ -1110,7 +1242,8 @@ def check_modal(prog: Program, reg: Registry,
         _check_speed_caps(prog, reg, res)
         _check_line_hygiene(prog, reg, res)
         _check_header_honesty(prog, res)
-        _check_unmodeled_codes(prog, res)
+        handled = _check_divergent_codes(prog, reg, res)
+        _check_unmodeled_codes(prog, res, handled)
         _check_arcs(prog, reg, opts, res)
         plunges, new_material = _material_scan(prog)
         _check_plunge_scan(prog, reg, res, plunges)
@@ -1137,10 +1270,14 @@ def check_modal(prog: Program, reg: Registry,
         inventory = _check_wcs_inventory(prog, reg, res)
         if inventory is not None:
             data["wcs"] = inventory
-        if prog.unmodeled_codes:
-            data["unmodeled_codes"] = {
-                label: dict(entry)
-                for label, entry in prog.unmodeled_codes.items()}
+        unmodeled = {label: dict(entry)
+                     for label, entry
+                     in prog.unmodeled_codes.items()
+                     if label not in handled}
+        if unmodeled:
+            data["unmodeled_codes"] = unmodeled
+        if handled and prog.divergent_facts:
+            data["divergent_codes"] = prog.divergent_facts
         if prog.coordinate_uncertain_from is not None:
             data["coordinate_uncertain_from"] = \
                 prog.coordinate_uncertain_from

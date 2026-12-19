@@ -146,3 +146,95 @@ def test_projection_passes_healthy(tmp_path, monkeypatch, capsys):
                                  "--out", str(tmp_path / "out")])
     assert rc == 0
     assert "gate 6 public links" in capsys.readouterr().out
+
+
+# -- write-after-gates + --out overlap guard (Must 3) ---------------------
+
+def _write_source_v2(root: Path, files: dict, **manifest_over) -> None:
+    manifest = {
+        "dev_only": ["sync-manifest.json", "tools/**"],
+        "exclude_private": [],
+        "project": ["docs/*.md", "README.md"],
+        "public_native": [],
+        "synthetize": [],
+        "leak_markers": [],
+    }
+    manifest.update(manifest_over)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "sync-manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8")
+    for rel, text in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+
+
+HEALTHY_FILES = {
+    "README.md": "[docs](docs/index.md)\n",
+    "docs/index.md": "# index\n",
+}
+
+
+def test_leak_gate_failure_writes_no_output(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    _write_source_v2(
+        src, {**HEALTHY_FILES, "README.md": "SECRETXYZ\n"},
+        leak_markers=[{"label": "x", "pattern": "SECRETXYZ"}])
+    out = tmp_path / "out"
+    rc = _run_main(monkeypatch, ["--source", str(src),
+                                 "--out", str(out)])
+    assert rc == 1
+    assert not out.exists()
+
+
+def test_gate_failure_leaves_previous_output_untouched(
+        tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    _write_source_v2(src, {"docs/guide.md": "# no index\n"})
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "sentinel.txt").write_text("previous good tree\n")
+    rc = _run_main(monkeypatch, ["--source", str(src),
+                                 "--out", str(out)])
+    assert rc == 1
+    assert (out / "sentinel.txt").read_text() == "previous good tree\n"
+    assert not list(tmp_path.glob("out.staging-*"))
+
+
+def test_reference_diff_failure_writes_no_output(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    _write_source_v2(src, HEALTHY_FILES)
+    ref = tmp_path / "ref.json"
+    ref.write_text(json.dumps({"gone.md": "0" * 40}), encoding="utf-8")
+    out = tmp_path / "out"
+    rc = _run_main(monkeypatch, ["--source", str(src), "--out", str(out),
+                                 "--reference-tree", str(ref)])
+    assert rc == 1
+    assert not out.exists()
+
+
+def test_out_overlapping_source_refused(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    _write_source_v2(src, HEALTHY_FILES)
+    for out in (src, tmp_path, src / "nested-out"):
+        rc = _run_main(monkeypatch, ["--source", str(src),
+                                     "--out", str(out)])
+        assert rc == 1, out
+        # Source tree intact after every refusal.
+        assert (src / "sync-manifest.json").is_file()
+        assert (src / "README.md").is_file()
+
+
+def test_healthy_projection_replaces_stale_output(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    _write_source_v2(src, HEALTHY_FILES)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "stale.txt").write_text("stale\n")
+    rc = _run_main(monkeypatch, ["--source", str(src),
+                                 "--out", str(out)])
+    assert rc == 0
+    assert (out / "docs" / "index.md").is_file()
+    assert not (out / "stale.txt").exists()
+    assert not list(tmp_path.glob("out.staging-*"))
+    assert not list(tmp_path.glob("out.previous-*"))

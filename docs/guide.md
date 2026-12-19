@@ -398,7 +398,7 @@ the report adds a TL0→stickout conversion table, and
 |---|---|
 | 0 | 无 FAIL / no FAIL |
 | 1 | 任一检查或审计结论 FAIL / any FAIL |
-| 2 | 输入/配置错误：文件不可读、插件校验失败、`.mks` 场景版本不支持、参数成对缺失（如只给 `--place-x`） / input or config error |
+| 2 | 输入/配置错误：文件不可读、插件校验失败、`.mks` 场景版本不支持、参数成对缺失（如只给 `--place-x`）、安全数值非法（NaN/负余量/区间倒置等，消息点名参数） / input or config error, including an invalid safety value (NaN, negative margin, inverted interval -- the message names the parameter) |
 
 开切前例行脚本可以只认退出码：
 
