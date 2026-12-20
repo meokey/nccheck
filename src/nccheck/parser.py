@@ -324,6 +324,9 @@ class ToolHeader:
     # source supplied it (project files label theirs "project file").
     # None means the NC-header default applies.
     stickout_source: str | None = None
+    # Declared tool kind from the header 'type' word (e.g.
+    # 'Flat End'); None when the header does not state it.
+    tool_type: str | None = None
 
 
 @dataclass
@@ -407,6 +410,14 @@ class Program:
     # State at end of file (after the last line).
     end_spindle_on: bool = False
     end_laser_mode: bool = False
+    # Active-modal snapshots for the expert-layer readout: one
+    # dict per tool change plus one at end of file, each holding
+    # only state the parser actually tracks (distance mode,
+    # motion mode, WCS/units/plane codes seen, feed, spindle
+    # state/direction/rpm, laser mode, coolant, current tool).
+    # A state the file never set is None (unknown), never a
+    # guessed power-on default.
+    modal_snapshots: list[dict] = field(default_factory=list)
     saw_g21: bool = False
     saw_g20: bool = False
     tools_used: list[int] = field(default_factory=list)
@@ -568,6 +579,7 @@ def _parse_header_line(line: str, prog: Program,
         th = ToolHeader(
             number=int(num) if num is not None else None,
             name=kv.get("name"),
+            tool_type=kv.get("type") or None,
             diameter=positive("diameter"),
             tip_diameter=positive("tipdiameter"),
             handle_diameter=positive("handlediameter"),
@@ -704,7 +716,15 @@ def parse_program(text: str, g54_offset: tuple[float, float],
     rpm: float | None = None
     feed: float | None = None
     spindle_on = False
+    spindle_dir: int | None = None  # 3 (CW) / 4 (CCW), once set
     laser_mode_state = False
+    # Modal codes the readout reports. None until the file sets
+    # them: the power-on defaults are machine state the file
+    # does not state, so they stay unknown, never assumed.
+    wcs: int | None = None
+    units: str | None = None  # 'mm' (G21) / 'inch' (G20)
+    plane: int | None = None  # 17 / 18 / 19 as written
+    coolant: str | None = None  # 'mist' / 'flood' / 'off'
     saw_motion_word = False
     # True after a return-home code (G28/G30): the head went to a
     # home position the checker does not model in plate
@@ -735,8 +755,25 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 spindle_on=spindle_on, laser_mode=laser_mode_state))
         px, py, pz, pzh = nx, ny, nz, nzh
 
+    def snapshot(kind: str, line_no: int) -> None:
+        prog.modal_snapshots.append({
+            "kind": kind, "line": line_no, "tool": tool,
+            "distance_mode": "G90" if absolute else "G91",
+            "motion_mode": f"G{motion_mode}",
+            "wcs": f"G{wcs}" if wcs is not None else None,
+            "units": units,
+            "plane": f"G{plane}" if plane is not None else None,
+            "feed": feed, "spindle_on": spindle_on,
+            "spindle_dir": (f"M{spindle_dir}"
+                            if spindle_dir is not None else None),
+            "spindle_rpm": rpm, "laser_mode": laser_mode_state,
+            "coolant": coolant,
+        })
+
     in_thumbnail = False
+    last_line = 0
     for line_no, raw in enumerate(text.splitlines(), start=1):
+        last_line = line_no
         stripped = raw.strip()
         # Embedded thumbnail: marker-delimited comment block whose
         # payload (base64 image data) is skipped unparsed, so it
@@ -912,8 +949,15 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                     prog.tools_used.append(tool)
                 prog.tool_changes.append(
                     {"line": line_no, "tool": tool, "feed": feed})
+        if 7.0 in mvals:
+            coolant = "mist"
+        if 8.0 in mvals:
+            coolant = "flood"
+        if 9.0 in mvals:
+            coolant = "off"
         if 3.0 in mvals or 4.0 in mvals:
             spindle_on = True
+            spindle_dir = 4 if 4.0 in mvals else 3
             prog.modal_events.append(
                 {"kind": "spindle_start", "line": line_no,
                  "tool": tool, "spindle_on": True,
@@ -934,8 +978,14 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 absolute = False
             elif g == 21.0:
                 prog.saw_g21 = True
+                units = "mm"
             elif g == 20.0:
                 prog.saw_g20 = True
+                units = "inch"
+            elif g in (17.0, 18.0, 19.0):
+                plane = gi
+            elif 54.0 <= g <= 59.0 and g == gi:
+                wcs = gi
             elif g in (0.0, 1.0, 2.0, 3.0):
                 motion_mode = gi
                 saw_motion_word = True
@@ -951,6 +1001,11 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 home_pending = True
             else:
                 position_unknown = True
+        if 6.0 in mvals:
+            # Snapshot after this line's modal words are applied,
+            # so the readout shows the state the new tool starts
+            # in (same-line F/S/G words included).
+            snapshot("tool_change", line_no)
 
         if not any(k in words for k in ("X", "Y", "Z")):
             continue
@@ -1059,6 +1114,7 @@ def parse_program(text: str, g54_offset: tuple[float, float],
 
     prog.end_spindle_on = spindle_on
     prog.end_laser_mode = laser_mode_state
+    snapshot("end_of_file", last_line)
     if prog.segments:
         prog.segments[0].start_known = False
     return prog

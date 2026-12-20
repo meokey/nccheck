@@ -104,7 +104,8 @@ def render_text(entries: list[SupportedModel]) -> str:
 
 def render_markdown(entries: list[SupportedModel]) -> str:
     """Bilingual Markdown list for docs/README generated sections.
-    Locale-independent: both disclaimer lines always print."""
+    Locale-independent: the disclaimer always prints as a Chinese
+    block followed by an English block (the docs' section form)."""
     lines: list[str] = []
     for brand, url, models in _grouped(entries):
         head = f"- **{brand}**"
@@ -116,11 +117,13 @@ def render_markdown(entries: list[SupportedModel]) -> str:
                          f"(`--machine {e.plugin_id}`)")
     lines.append("")
     lines.append(
+        "> 厂商链接是为致谢其公布数据而列；列出不等于厂商背书，"
+        "也不构成合作关系。")
+    lines.append(">")
+    lines.append(
         "> Vendor links are listed with thanks for the published "
         "data this checker relies on; listing is not an "
-        "endorsement by, or a partnership with, any vendor. "
-        "厂商链接是为致谢其公布数据而列；列出不等于厂商背书，"
-        "也不构成合作关系。")
+        "endorsement by, or a partnership with, any vendor.")
     return "\n".join(lines)
 
 
