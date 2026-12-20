@@ -77,9 +77,17 @@ def test_north_overhang_violation(example_registry, synthetic_library):
 
 
 def test_north_overhang_pass(example_registry, synthetic_library):
+    # North (and the example's registered east) are within
+    # limits, but south/west walls are unregistered in the
+    # example config: unknown sides read SKIP, never PASS.
     res = run("clean.nc", example_registry, synthetic_library,
               blank_north=150.0, blank_east=100.0)
-    assert res["north-overhang"].status == "PASS"
+    walls = res["north-overhang"]
+    assert walls.status == "SKIP"
+    assert walls.data["walls"]["north"]["status"] == "PASS"
+    assert walls.data["walls"]["east"]["status"] == "PASS"
+    assert walls.data["walls"]["south"]["status"] == "unknown"
+    assert walls.data["walls"]["west"]["status"] == "unknown"
 
 
 def test_north_overhang_polygon(example_registry, synthetic_library):

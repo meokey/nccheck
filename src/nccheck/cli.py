@@ -4,7 +4,8 @@ Usage:
     nccheck FILE.nc [--machine PLUGIN] [--units-dir DIR]
             [--config REGISTRY.json] [--db LIBRARY.db]
             [--stock-thickness MM] [--skin MM] [--margin MM]
-            [--blank-north MM] [--blank-east MM] [--blank-west MM]
+            [--blank-north MM] [--blank-east MM] [--blank-south MM]
+            [--blank-west MM]
             [--blank-polygon FILE.json] [--min-tool-y MM]
             [--obstacle [NAME:]XMIN,YMIN,XMAX,YMAX,TOP]...
             [--obstacles-json FILE.json] [--gantry-margin MM]
@@ -35,15 +36,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
-from .checks import Obstacle, Options, run_checks
+from .checks import Obstacle, Options, run_checks, run_checks_detailed
+from .datapack import (DEFAULT_PACK_NAME, DataPackError,
+                       load_datapack)
 from .i18n import resolve_locale, set_locale, t
 from .library import Library, LibraryError, discover_library
 from .parser import parse_program, scan_declared_machine
 from .plugins import PluginError, resolve_registry
 from .registry import Registry
+from .report import (build_conclusion, build_setup_sheet,
+                     render_conclusion, render_modal_readout,
+                     render_setup_sheet)
 from .runlog import audit_runlog, fmt, parse_runlog, stickout_evidence
 from .supplement import load_oal_supplement
 from .validate import loads_json, require_finite, require_interval
@@ -213,6 +220,44 @@ def _load_tool_oal(args, reg, ap):
         ap.error(f"--tool-oal-json {oal_path}: {exc}")
 
 
+def _load_datapack(args, reg, ap):
+    """(path, pack) for the private data pack: --datapack PATH,
+    --datapack none to disable, else datapack.private.json
+    discovered beside the registry config (same search as the
+    OAL supplement). A malformed pack is a CLI error (exit 2)
+    naming the file and field -- never silently ignored."""
+    chosen = getattr(args, "datapack", None)
+    if chosen == "none":
+        return None, None
+    if chosen:
+        path = Path(chosen)
+    else:
+        path = None
+        dirs: list[Path] = []
+        if reg.source_path is not None:
+            dirs.append(reg.source_path.parent)
+        if reg.plugin_chain is not None:
+            for pth in (reg.plugin_chain.unit_path,
+                        reg.plugin_chain.model_path):
+                if pth is not None:
+                    dirs.extend([pth.parent, pth.parent.parent])
+        seen: list[Path] = []
+        for d in dirs:
+            if d not in seen:
+                seen.append(d)
+        for d in seen:
+            candidate = d / DEFAULT_PACK_NAME
+            if candidate.is_file():
+                path = candidate
+                break
+        if path is None:
+            return None, None
+    try:
+        return path, load_datapack(path)
+    except DataPackError as exc:
+        ap.error(str(exc))
+
+
 def _resolve_oal_path(args, reg) -> Path | None:
     """OAL supplement discovery: beside the resolved registry's
     own file; for a plugin chain, also the plugin directories and
@@ -266,12 +311,102 @@ def _identity_line(reg) -> str:
     return t("cli.line_identity", identity=name, source=src_label)
 
 
+# ---- display helpers: relative paths + terminal colour ----------
+_COLOR = False
+_STATUS_CODES = {"PASS": "32", "WARN": "33", "FAIL": "31",
+                 "SKIP": "2;36", "INFO": "2"}
+ISSUES_URL = "https://github.com/meokey/nccheck/issues"
+
+
+def display_path(path) -> str:
+    """Relative path when the file sits under the cwd or a sibling
+    tree (at most two leading ../), else the full path -- the
+    header stays short without hiding where a far file lives.
+    JSON output keeps full/as-given paths."""
+    p = Path(path)
+    if not p.is_absolute():
+        return str(p)
+    try:
+        rel = os.path.relpath(p, Path.cwd())
+    except ValueError:  # different Windows drive
+        return str(p)
+    ups = rel.split(os.sep).count("..")
+    return rel if ups <= 2 else str(p)
+
+
+def _enable_windows_vt() -> bool:
+    """Turn on ANSI processing in the Windows console; any
+    failure means no colour, never a crash."""
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        return bool(kernel32.SetConsoleMode(
+            handle, mode.value | 0x0004))  # VT processing
+    except Exception:
+        return False
+
+
+def _init_color(choice: str | None) -> None:
+    global _COLOR
+    if choice == "never" or "NO_COLOR" in os.environ:
+        _COLOR = False
+        return
+    if choice == "always":
+        _COLOR = sys.platform != "win32" or _enable_windows_vt() \
+            or True  # forced: emit codes even if VT setup failed
+        return
+    _COLOR = bool(sys.stdout.isatty()) and (
+        sys.platform != "win32" or _enable_windows_vt())
+
+
+def _c(text: str, code: str) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m" if _COLOR else text
+
+
+def _status_word(word: str) -> str:
+    return _c(word, "1;" + _STATUS_CODES.get(word, "0"))
+
+
+def _heading(line: str) -> str:
+    return _c(line, "1")
+
+
+def _dim(line: str) -> str:
+    """Declarative notes (estimate basis, method, footer) read
+    grey so findings and verdicts carry the eye."""
+    return _c(line, "2")
+
+
+def _conclusion_style(kind: str, text: str) -> str:
+    return _c(text, "1;" + _STATUS_CODES.get(kind, "0"))
+
+
+def _print_conclusion(conclusion) -> None:
+    for i, line in enumerate(render_conclusion(
+            conclusion, style=_conclusion_style)):
+        print(_heading(line) if i == 0 else line)
+
+
+def _print_footer() -> None:
+    print(_dim(t("report.footer_issues", url=ISSUES_URL)))
+
+
 def _print_results(results) -> None:
-    for r in results:
-        print(f"[{r.status:4}] {r.check_id}: {r.title}")
-        for f in r.findings:
+    # Detail reads worst-first: FAIL > WARN > SKIP > PASS;
+    # findings within a check in file line order.
+    rank = {"FAIL": 0, "WARN": 1, "SKIP": 2, "PASS": 3}
+    for r in sorted(results, key=lambda r: rank.get(r.status, 4)):
+        print(f"[{_status_word(f'{r.status:4}')}] "
+              f"{r.check_id}: {r.title}")
+        for f in sorted(r.findings,
+                        key=lambda f: (f.line is None, f.line or 0)):
             loc = t("cli.finding_loc", line=f.line) if f.line else ""
-            print(f"       {f.severity}: {f.message}{loc}")
+            print(f"       {_status_word(f.severity)}: "
+                  f"{f.message}{loc}")
 
 
 def _run_project(args, ap) -> int:
@@ -303,6 +438,7 @@ def _run_project(args, ap) -> int:
         polygon = _load_polygon(args, ap)
         obstacles = _load_obstacles(args, ap)
         oal_path, tool_oal = _load_tool_oal(args, reg, ap)
+        datapack_path, datapack = _load_datapack(args, reg, ap)
         try:
             opts = Options(
                 stock_thickness=args.stock_thickness,
@@ -310,9 +446,12 @@ def _run_project(args, ap) -> int:
                 skin_allowance=args.skin, setter_margin=args.margin,
                 blank_north=args.blank_north,
                 blank_east=args.blank_east,
+                blank_south=args.blank_south,
                 blank_west=args.blank_west, blank_polygon=polygon,
                 min_tool_y=args.min_tool_y, obstacles=obstacles,
-                gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+                gantry_margin=args.gantry_margin, tool_oal=tool_oal,
+                material=args.material, chipload_mm=args.chipload,
+                flutes=args.flutes, datapack=datapack)
         except ValueError as exc:
             ap.error(str(exc))
         placement = (args.place_x, args.place_y) \
@@ -346,6 +485,7 @@ def _run_project(args, ap) -> int:
             "config": str(config_path),
             "tool_data_source": source.describe() if source else None,
             "oal_supplement": str(oal_path) if oal_path else None,
+            "datapack": str(datapack_path) if datapack_path else None,
             "stock": ({"length": project.stock[0],
                        "width": project.stock[1],
                        "height": project.stock[2]}
@@ -362,11 +502,17 @@ def _run_project(args, ap) -> int:
                  "verdict": verdict}
                 for op, results, verdict in per_op],
             "tool_consistency": _checks_json([consistency])[0],
+            "conclusion": build_conclusion(
+                [consistency]
+                + [r for _op, results, _v in per_op
+                   for r in results], overall_verdict),
             "verdict": overall_verdict,
+            "issues_url": ISSUES_URL,
         }
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
-        print(f"nccheck: {args.file}")
+        _init_color(getattr(args, "color", None))
+        print(f"nccheck: {display_path(args.file)}")
         print(t("cli.line_machine", name=reg.name,
                 file=config_path.name))
         print(_identity_line(reg))
@@ -376,7 +522,11 @@ def _run_project(args, ap) -> int:
                 value=source.describe() if source
                 else t("cli.value.not_found")))
         print(t("cli.line_oal",
-                value=oal_path if oal_path else t("cli.value.none")))
+                value=display_path(oal_path) if oal_path
+                else t("cli.value.none")))
+        print(t("cli.line_datapack",
+                value=display_path(datapack_path) if datapack_path
+                else t("cli.value.none")))
         print(t("cli.line_stock",
                 value=stock_h if stock_h is not None
                 else t("cli.value.unknown"),
@@ -386,6 +536,12 @@ def _run_project(args, ap) -> int:
         for _sev, message in notes:
             print(t("cli.note", note=message))
         print()
+        _print_conclusion(build_conclusion(
+            [consistency]
+            + [r for _op, results, _v in per_op
+               for r in results], overall_verdict))
+        print()
+        print(_heading(t("report.detail_header")))
         for op, results, _verdict in per_op:
             tool_label = t("cli.value.none")
             if op.tool is not None:
@@ -400,7 +556,9 @@ def _run_project(args, ap) -> int:
         print(t("cli.cross_op_header"))
         _print_results([consistency])
         print()
-        print(t("cli.verdict", verdict=overall_verdict))
+        print(t("cli.verdict",
+                verdict=_status_word(overall_verdict)))
+        _print_footer()
     return 1 if failed else 0
 
 
@@ -412,10 +570,12 @@ def _run_project(args, ap) -> int:
 _VALUE_OPTIONS = {
     "--lang", "--config", "--machine", "--units-dir", "--db",
     "--stock-thickness", "--skin", "--margin", "--blank-north",
-    "--blank-east", "--blank-west", "--blank-polygon",
+    "--blank-east", "--blank-south", "--blank-west",
+    "--blank-polygon",
     "--min-tool-y", "--obstacle", "--obstacles-json",
     "--gantry-margin", "--tool-oal-json", "--place-x",
-    "--place-y", "--format", "--tl0-out",
+    "--place-y", "--format", "--tl0-out", "--material",
+    "--chipload", "--flutes", "--datapack", "--color",
 }
 
 
@@ -671,6 +831,18 @@ def main(argv: list[str] | None = None) -> int:
                     type=_float_arg("--stock-thickness", 0.0, True),
                     default=None,
                     help=t("cli.help.stock"))
+    ap.add_argument("--material", default=None,
+                    help=t("cli.help.material"))
+    ap.add_argument("--chipload",
+                    type=_float_arg("--chipload", 0.0, True),
+                    default=None, help=t("cli.help.chipload"))
+    ap.add_argument("--flutes", type=int, default=None,
+                    help=t("cli.help.flutes"))
+    ap.add_argument("--datapack", default=None,
+                    help=t("cli.help.datapack"))
+    ap.add_argument("--color", default="auto",
+                    choices=("auto", "always", "never"),
+                    help=t("cli.help.color"))
     ap.add_argument("--skin", type=_float_arg("--skin", 0.0),
                     default=None,
                     help=t("cli.help.skin"))
@@ -683,8 +855,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--blank-east",
                     type=_float_arg("--blank-east"), default=None,
                     help=t("cli.help.blank_east"))
+    ap.add_argument("--blank-south",
+                    type=_float_arg("--blank-south"), default=None,
+                    help=t("cli.help.blank_south"))
     ap.add_argument("--blank-west",
-                    type=_float_arg("--blank-west"), default=0.0,
+                    type=_float_arg("--blank-west"), default=None,
                     help=t("cli.help.blank_west"))
     ap.add_argument("--blank-polygon", default=None,
                     help=t("cli.help.blank_polygon"))
@@ -765,18 +940,23 @@ def main(argv: list[str] | None = None) -> int:
         polygon = _load_polygon(args, ap)
         obstacles = _load_obstacles(args, ap)
         oal_path, tool_oal = _load_tool_oal(args, reg, ap)
+        datapack_path, datapack = _load_datapack(args, reg, ap)
         try:
             opts = Options(
                 stock_thickness=ts, stock_source=ts_source,
                 skin_allowance=args.skin, setter_margin=args.margin,
                 blank_north=args.blank_north,
                 blank_east=args.blank_east,
+                blank_south=args.blank_south,
                 blank_west=args.blank_west, blank_polygon=polygon,
                 min_tool_y=args.min_tool_y, obstacles=obstacles,
-                gantry_margin=args.gantry_margin, tool_oal=tool_oal)
+                gantry_margin=args.gantry_margin, tool_oal=tool_oal,
+                material=args.material, chipload_mm=args.chipload,
+                flutes=args.flutes, datapack=datapack)
         except ValueError as exc:
             ap.error(str(exc))
-        results = run_checks(prog, reg, lib, opts)
+        results, resolved_tools = run_checks_detailed(
+            prog, reg, lib, opts)
         if lib is not None:
             header_notes = header_notes + lib.warnings
     except LibraryError as exc:
@@ -787,6 +967,11 @@ def main(argv: list[str] | None = None) -> int:
             lib.close()
 
     failed = any(r.status == "FAIL" for r in results)
+    sheet = build_setup_sheet(
+        prog, file_name=args.file, machine_name=reg.name,
+        stock_thickness=ts, stock_source=ts_source,
+        declared_material=args.material, tools=resolved_tools,
+        rapid_rate=reg.rapid_rate_mm_min)
     if args.format == "json":
         payload = {
             "file": args.file,
@@ -796,6 +981,7 @@ def main(argv: list[str] | None = None) -> int:
             "config": str(config_path),
             "tool_data_source": source.describe() if source else None,
             "oal_supplement": str(oal_path) if oal_path else None,
+            "datapack": str(datapack_path) if datapack_path else None,
             "stock_thickness": ts,
             "stock_source": ts_source,
             "frame_verified": prog.frame_verified,
@@ -807,11 +993,17 @@ def main(argv: list[str] | None = None) -> int:
                      {"severity": f.severity, "line": f.line,
                       "message": f.message} for f in r.findings]}
                 for r in results],
+            "setup_sheet": sheet,
+            "modal_readout": prog.modal_snapshots,
+            "conclusion": build_conclusion(results,
+                                           _verdict(results)),
             "verdict": _verdict(results),
+            "issues_url": ISSUES_URL,
         }
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
-        print(f"nccheck: {args.file}")
+        _init_color(getattr(args, "color", None))
+        print(f"nccheck: {display_path(args.file)}")
         print(t("cli.line_machine", name=reg.name,
                 file=config_path.name))
         print(_identity_line(reg))
@@ -821,7 +1013,11 @@ def main(argv: list[str] | None = None) -> int:
                 value=source.describe() if source
                 else t("cli.value.not_found")))
         print(t("cli.line_oal",
-                value=oal_path if oal_path else t("cli.value.none")))
+                value=display_path(oal_path) if oal_path
+                else t("cli.value.none")))
+        print(t("cli.line_datapack",
+                value=display_path(datapack_path) if datapack_path
+                else t("cli.value.none")))
         print(t("cli.line_stock",
                 value=ts if ts is not None else t("cli.value.unknown"),
                 source=ts_source))
@@ -833,13 +1029,33 @@ def main(argv: list[str] | None = None) -> int:
         for note in prog.notes:
             print(t("cli.parse_note", note=note))
         print()
-        for r in results:
-            print(f"[{r.status:4}] {r.check_id}: {r.title}")
-            for f in r.findings:
-                loc = t("cli.finding_loc", line=f.line) if f.line else ""
-                print(f"       {f.severity}: {f.message}{loc}")
+        _print_conclusion(build_conclusion(
+            results, _verdict(results)))
         print()
-        print(t("cli.verdict", verdict=_verdict(results)))
+        print(_heading(t("report.detail_header")))
+        _print_results(results)
+        print()
+        print(_heading(t("report.expert_header")))
+        setup_lines = render_setup_sheet(
+            sheet, file_display=display_path(args.file))
+        for i, line in enumerate(setup_lines):
+            if i == 0:
+                print(_heading(line))
+            elif i >= len(setup_lines) - 2:
+                print(_dim(line))  # estimate + method notes
+            else:
+                print(line)
+        print()
+        for i, line in enumerate(render_modal_readout(
+                prog.modal_snapshots,
+                header_frame=prog.frame_verified,
+                default_plane=reg.modal_default_plane,
+                default_coolant=reg.modal_default_coolant)):
+            print(_heading(line) if i == 0 else line)
+        print()
+        print(t("cli.verdict",
+                verdict=_status_word(_verdict(results))))
+        _print_footer()
     return 1 if failed else 0
 
 

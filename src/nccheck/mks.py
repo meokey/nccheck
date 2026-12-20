@@ -843,6 +843,9 @@ def run_operation_checks(op: Operation, project: Project,
             opts,
             blank_north=placement[1] + project.stock[1]
             if project.stock else opts.blank_north,
+            blank_east=placement[0] + project.stock[0]
+            if project.stock else opts.blank_east,
+            blank_south=placement[1],
             blank_west=placement[0])
         for r in run_checks(prog, reg, lib, popts):
             results[r.check_id] = r

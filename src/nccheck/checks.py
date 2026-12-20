@@ -16,6 +16,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from .datapack import DataPack
 from .i18n import t
 from .library import Library
 from .parser import Program, Segment
@@ -88,7 +89,8 @@ class Options:
     setter_margin: float | None = None
     blank_north: float | None = None
     blank_east: float | None = None
-    blank_west: float = 0.0
+    blank_south: float | None = None
+    blank_west: float | None = None
     blank_polygon: list[list[float]] | None = None
     min_tool_y: float | None = None
     obstacles: list[Obstacle] | None = None
@@ -99,6 +101,19 @@ class Options:
     # Arc radius-consistency tolerance override (mm); None uses
     # the registry's defaults.arc_radius_tolerance_mm.
     arc_radius_tolerance: float | None = None
+    # Cutting-parameter declarations (user-declared data tier):
+    # material name, nominal chip load fz (mm/tooth) and flute
+    # count. The file header may declare the material name; it
+    # carries no chipload or flute count, so those two only ever
+    # come from the user. Undeclared = the coefficient checks
+    # skip loudly, never guess a material or a chipload.
+    material: str | None = None
+    chipload_mm: float | None = None
+    flutes: int | None = None
+    # Optional private data pack (user-owned constants). Flags
+    # above override pack values; absent pack = previous
+    # behaviour exactly.
+    datapack: DataPack | None = None
 
     def __post_init__(self):
         """Finite/range gate for job options, whichever surface
@@ -120,15 +135,31 @@ class Options:
         check("setter_margin", minimum=0.0)
         check("gantry_margin", minimum=0.0)
         check("arc_radius_tolerance", minimum=0.0)
+        check("chipload_mm", minimum=0.0, exclusive=True)
+        if self.flutes is not None and (
+                not isinstance(self.flutes, int)
+                or isinstance(self.flutes, bool)
+                or self.flutes < 1):
+            raise ValueError(
+                f"flutes must be a positive integer, "
+                f"got {self.flutes!r}")
         check("blank_north")
         check("blank_east")
+        check("blank_south")
         check("blank_west")
         check("min_tool_y")
         if self.blank_east is not None and \
+                self.blank_west is not None and \
                 self.blank_west > self.blank_east:
             raise ValueError(
                 f"blank_west ({self.blank_west:g}) must be <= "
                 f"blank_east ({self.blank_east:g})")
+        if self.blank_north is not None and \
+                self.blank_south is not None and \
+                self.blank_south > self.blank_north:
+            raise ValueError(
+                f"blank_south ({self.blank_south:g}) must be <= "
+                f"blank_north ({self.blank_north:g})")
         if self.blank_polygon is not None:
             points = []
             for i, point in enumerate(self.blank_polygon):
@@ -167,6 +198,13 @@ class ToolInfo:
     stickout_source: str | None = None
     formula_stickout: float | None = None
     formula_detail: str | None = None
+    # Display identity resolved header-first, library as fallback;
+    # sources are "file header" / "library database" / None.
+    name: str | None = None
+    tool_type: str | None = None
+    diameter_source: str | None = None
+    name_source: str | None = None
+    type_source: str | None = None
 
 
 # ---------------------------------------------------------------- tools
@@ -247,6 +285,24 @@ def resolve_tools(prog: Program, lib: Library | None, reg: Registry,
                 rec = lib.tool_by_number(num)
             if rec is None and header is not None and header.name:
                 rec = lib.tool_by_name(header.name)
+        def _identity(info, rec):
+            # Header states identity; the library fills gaps so a
+            # bare T-number still resolves diameter/name/type.
+            if header is not None and header.name:
+                info.name, info.name_source = header.name, "file header"
+            elif rec is not None and rec.name:
+                info.name = rec.name
+                info.name_source = "library database"
+            if header is not None and header.tool_type:
+                info.tool_type = header.tool_type
+                info.type_source = "file header"
+            if info.diameter is not None:
+                info.diameter_source = (
+                    "library database" if rec is not None
+                    and rec.cutting_diameter is not None
+                    and info.diameter == rec.cutting_diameter
+                    else "file header")
+            return info
         h_stick = header.stickout if header else None
         h_stick_src = (header.stickout_source or "file header") \
             if h_stick else None
@@ -257,14 +313,14 @@ def resolve_tools(prog: Program, lib: Library | None, reg: Registry,
             info = ToolInfo(num, header.diameter if header else None,
                             False, h_stick, h_flute, h_stick_src)
             _apply_formula_tier(info, reg, opts, res)
-            infos[num] = info
+            infos[num] = _identity(info, None)
             continue
         if rec is None:
             res.add("WARN", t("tools.not_found", num=num))
             info = ToolInfo(num, header.diameter if header else None,
                             False, h_stick, h_flute, h_stick_src)
             _apply_formula_tier(info, reg, opts, res)
-            infos[num] = info
+            infos[num] = _identity(info, None)
             continue
         verified = True
         if header is not None and header.name and rec.name != header.name:
@@ -284,10 +340,15 @@ def resolve_tools(prog: Program, lib: Library | None, reg: Registry,
             stick, stick_src = h_stick, h_stick_src
         else:
             stick, stick_src = None, None
-        info = ToolInfo(num, rec.cutting_diameter, verified,
+        # Library diameter wins; header diameter fills a library
+        # gap instead of reading unknown.
+        dia = rec.cutting_diameter
+        if dia is None and header is not None:
+            dia = header.diameter
+        info = ToolInfo(num, dia, verified,
                         stick, rec.flute_length or h_flute, stick_src)
         _apply_formula_tier(info, reg, opts, res)
-        infos[num] = info
+        infos[num] = _identity(info, rec)
     if res.status == "PASS" and not res.findings:
         res.add("INFO", t("tools.all_verified"))
     return infos, res
@@ -387,7 +448,9 @@ def _summarise(res: CheckResult, severity: str, items: list[Finding],
 
 # ---------------------------------------------------------------- checks
 def check_travel_box(prog: Program, reg: Registry,
-                     tools: dict[int, ToolInfo]) -> CheckResult:
+                     tools: dict[int, ToolInfo],
+                     max_tool_diameter: float | None = None
+                     ) -> CheckResult:
     res = CheckResult("travel-box", t("title.travel_box"))
     if not prog.segments:
         res.status = "SKIP"
@@ -398,7 +461,7 @@ def check_travel_box(prog: Program, reg: Registry,
     sev = "FAIL" if prog.frame_verified else "WARN"
     outside: list[Finding] = []
     overhang: list[Finding] = []
-    unknown_radius = 0
+    unknown_segs: list[tuple[int, float]] = []  # (line, clearance)
     for s in prog.segments:
         points = [(s.x1, s.y1)]
         if s.start_known:
@@ -415,10 +478,13 @@ def check_travel_box(prog: Program, reg: Registry,
             info = tools.get(s.tool) if s.tool is not None else None
             r = (info.diameter / 2.0) if info and info.diameter else 0.0
             if r <= 0:
-                # Unknown diameter: the disc overhang is
-                # unverified for this move, never a silent
-                # radius-zero pass.
-                unknown_radius += 1
+                # Unknown diameter: never a silent radius-zero
+                # pass. Record clearance to the nearest box edge;
+                # a stated library bound may still prove the disc
+                # cannot reach an edge (below).
+                clear = min(min(x - xmin, xmax - x, y - ymin,
+                                ymax - y) for (x, y) in points)
+                unknown_segs.append((s.line, clear))
             if r > 0:
                 for (x, y) in points:
                     if (xmin <= x <= xmax and ymin <= y <= ymax) and (
@@ -430,9 +496,24 @@ def check_travel_box(prog: Program, reg: Registry,
                         break
     if not prog.frame_verified:
         res.add("WARN", t("travel.unverified_frame"))
-    if unknown_radius:
-        res.add("WARN", t("travel.unknown_radius",
-                          count=unknown_radius))
+    if unknown_segs:
+        lines = ", ".join(str(n) for n, _ in unknown_segs[:5])
+        min_clear = min(c for _, c in unknown_segs)
+        if (max_tool_diameter is not None
+                and min_clear > max_tool_diameter / 2.0):
+            # Bounded unknown: even the largest tool in the
+            # library cannot reach an edge from here. The bound
+            # and its source are stated, not assumed.
+            res.add("INFO", t(
+                "travel.unknown_radius_bounded",
+                count=len(unknown_segs), lines=lines,
+                clear=f"{min_clear:.1f}",
+                bound=f"{max_tool_diameter:.2f}"),
+                unknown_segs[0][0])
+        else:
+            res.add("WARN", t("travel.unknown_radius",
+                              count=len(unknown_segs), lines=lines),
+                    unknown_segs[0][0])
     _summarise(res, sev, outside, t("label.out_of_box"))
     _summarise(res, "WARN", overhang, t("label.disc_overhang"))
     return res
@@ -465,7 +546,7 @@ def check_setter_zone(prog: Program, reg: Registry,
     feed_hits: list[Finding] = []
     rapid_hits: list[Finding] = []
     any_height = False
-    unknown_radius = 0
+    unknown_lines: list[int] = []
     for s in prog.segments:
         if s.kind not in ("feed", "rapid"):
             continue
@@ -480,7 +561,7 @@ def check_setter_zone(prog: Program, reg: Registry,
         info = tools.get(s.tool) if s.tool is not None else None
         r = (info.diameter / 2.0) if info and info.diameter else 0.0
         if r <= 0:
-            unknown_radius += 1
+            unknown_lines.append(s.line)
         lo, hi = min(eh), max(eh)
         span = t("setter.span", lo=f"{lo:.2f}", hi=f"{hi:.2f}")
         if reg.setter_centre is not None and \
@@ -510,9 +591,12 @@ def check_setter_zone(prog: Program, reg: Registry,
         res.status = "SKIP"
         res.add("INFO", t("setter.no_height"))
         return res
-    if unknown_radius:
+    if unknown_lines:
         res.add("WARN", t("setter.unknown_radius",
-                          count=unknown_radius))
+                          count=len(unknown_lines),
+                          lines=", ".join(
+                              str(n) for n in unknown_lines[:5])),
+                unknown_lines[0])
     _summarise(res, "FAIL", column, t("label.setter_column"))
     _summarise(res, "FAIL", feed_hits, t("label.zone_intrusions"))
     _summarise(res, "WARN", rapid_hits, t("label.rapid_zone"))
@@ -754,6 +838,438 @@ def _check_probe_scan(prog: Program, reg: Registry,
                           feed=f"{worst.feed:.0f}",
                           cap=f"{reg.probe_feed_warn:.0f}",
                           count=len(bad)), worst.line)
+
+
+# Ramp feed derating by ramp angle (degrees -> fraction of the
+# normal cutting feed). Third-party reference coefficients
+# (plunge/ramp guidance literature), used as a WARN band only --
+# never vendor data, never a FAIL. Surface speed guidance that
+# rides with them: straight plunge at 50-70% of slotting surface
+# speed, ramp over 5 degrees at half surface speed.
+_RAMP_DERATE = ((2.5, 1.00), (5.0, 0.75), (15.0, 0.50),
+                (30.0, 0.25), (45.0, 0.05))
+
+
+def _ramp_factor(angle_deg: float) -> float:
+    for limit, factor in _RAMP_DERATE:
+        if angle_deg <= limit:
+            return factor
+    return 0.05
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _infer_stepover(prog: Program, tool: int | None,
+                    diameter: float) -> float | None:
+    """Radial engagement proxy: the stepover between parallel
+    raster passes, inferred from the toolpath itself.
+
+    Long straight XY cutting segments at one Z are grouped by
+    direction; the median gap between neighbouring pass offsets
+    in the largest group is the stepover. Anything that is not a
+    recognisable raster (contours, adaptive clearing, 3D paths)
+    returns None -- unknown engagement is stated, not guessed.
+    shortcut: raster-only inference, upgrade if a general
+    engagement model is ever modelled.
+    """
+    groups: dict[tuple, list[tuple[float, float, float]]] = {}
+    for s in prog.segments:
+        if s.laser_mode or s.kind != "feed" or s.tool != tool:
+            continue
+        if s.z0 is None or s.z1 is None or s.z1 >= -EPS:
+            continue
+        if abs(s.z1 - s.z0) > EPS:
+            continue
+        dx, dy = s.x1 - s.x0, s.y1 - s.y0
+        length = math.hypot(dx, dy)
+        if length < max(10.0, 2.0 * diameter):
+            continue
+        angle = math.atan2(dy, dx) % math.pi
+        bucket = round(angle / math.radians(5.0))
+        key = (round(s.z1, 2), bucket)
+        # Offset of the pass line along the group normal, and its
+        # projection interval along the direction, so only passes
+        # that actually run beside each other count as neighbours.
+        ux, uy = math.cos(angle), math.sin(angle)
+        mx, my = (s.x0 + s.x1) / 2.0, (s.y0 + s.y1) / 2.0
+        offset = -uy * mx + ux * my
+        p0 = ux * s.x0 + uy * s.y0
+        p1 = ux * s.x1 + uy * s.y1
+        groups.setdefault(key, []).append(
+            (offset, min(p0, p1), max(p0, p1)))
+    best: float | None = None
+    best_count = 0
+    for passes in groups.values():
+        if len(passes) < 3:
+            continue
+        passes.sort()
+        gaps = []
+        for (o0, a0, b0), (o1, a1, b1) in zip(passes, passes[1:]):
+            gap = o1 - o0
+            if gap <= 0.05:
+                continue
+            if min(b0, b1) - max(a0, a1) <= 0:
+                continue  # no overlap: not neighbouring passes
+            gaps.append(gap)
+        if len(gaps) < 2:
+            continue
+        stepover = _median(gaps)
+        # A raster has near-uniform gaps; a wide spread means the
+        # grouping caught unrelated contours, not passes.
+        if stepover is None or max(gaps) > 2.0 * stepover:
+            continue
+        if len(passes) > best_count:
+            best, best_count = stepover, len(passes)
+    return best
+
+
+def _tool_diameter(prog: Program, tool: int | None):
+    header = prog.tools.get(tool) if tool is not None else None
+    return header.diameter if header else None
+
+
+def _xy_cutting(prog: Program, tool: int | None) -> list[Segment]:
+    """Flat XY cutting segments for one tool (below stock top)."""
+    return [s for s in prog.segments
+            if not s.laser_mode and s.kind == "feed"
+            and s.tool == tool and s.feed is not None
+            and s.z0 is not None and s.z1 is not None
+            and s.z1 < -EPS and abs(s.z1 - s.z0) <= EPS
+            and math.hypot(s.x1 - s.x0, s.y1 - s.y0) >= 5.0]
+
+
+def _depth_per_pass(segs: list[Segment]) -> float | None:
+    """Axial depth of one pass: the median step between distinct
+    cutting Z levels, or the full depth when there is one level.
+    A layered job judged at full depth would overstate section
+    and power by the layer count."""
+    levels = sorted({round(s.z1, 3) for s in segs if s.z1 < -EPS})
+    if not levels:
+        return None
+    if len(levels) == 1:
+        return abs(levels[0])
+    steps = [b - a for a, b in zip(levels, levels[1:]) if b > a]
+    return _median(steps) if steps else abs(levels[0])
+
+
+def check_cutting_params(prog: Program, reg: Registry,
+                         opts: Options | None) -> CheckResult:
+    """Cutting-parameter coefficient checks (WARN/INFO only).
+
+    Plunge/ramp feed derating and chip thinning, judged against
+    user-declared chipload/flutes/material (the file header may
+    declare the material name; it carries no chipload). With a
+    private data pack, the declared material also resolves to
+    pack constants: chipload lookup by material and diameter
+    (a --chipload flag still wins), an fz sanity band, a
+    section-budget/stickout judgement, and a conditional power
+    estimate. Pack values are the user's own reference band --
+    findings name the source tier and are WARN at most, never
+    vendor data, never FAIL. Undeclared inputs skip loudly
+    (INFO); this check never invents a material, a chipload,
+    or an engagement.
+    """
+    res = CheckResult("cutting-params", t("title.cutting"))
+    opts = opts or Options()
+    material = opts.material or prog.material_name
+    pack = opts.datapack
+    pack_mat = pack.material_for(material) if pack else None
+    data: dict = {"material": material,
+                  "chipload_mm": opts.chipload_mm,
+                  "flutes": opts.flutes}
+    if pack is not None:
+        data["datapack"] = {
+            "material_key": pack_mat.key if pack_mat else None,
+            "source_tier": pack_mat.source_tier if pack_mat
+            else None}
+    res.data = data
+    if not prog.has_modal_stream:
+        res.add("INFO", t("cutting.skip_project"))
+        return res
+    if pack is not None and material and pack_mat is None:
+        res.add("INFO", t("cutting.pack_no_material",
+                          material=material))
+    elif pack_mat is not None:
+        res.add("INFO", t("cutting.pack_used",
+                          material=pack_mat.key,
+                          tier=pack_mat.source_tier))
+
+    def chipload_ref(tool: int | None):
+        """(reference fz mm/tooth, from_pack) for one tool:
+        the --chipload flag wins; else the pack lookup by
+        material and diameter; else (None, False)."""
+        if opts.chipload_mm is not None:
+            return opts.chipload_mm, False
+        if pack is not None and pack_mat is not None:
+            ref = pack.chipload_ref(
+                pack_mat, _tool_diameter(prog, tool))
+            if ref is not None:
+                return ref, True
+        return None, False
+
+    plunges, new_material = _material_scan(prog)
+
+    # --- straight plunge coefficient ---------------------------
+    # Reference plunge feed = chipload x rpm (normal feed divided
+    # by flute count); surface speed guidance 50-70% of slotting.
+    if plunges:
+        worst: dict[int | None, tuple[float, Segment, float,
+                                      bool]] = {}
+        any_reference = False
+        for s in plunges:
+            ref_fz, from_pack = chipload_ref(s.tool)
+            if ref_fz is None or not s.spindle_rpm:
+                continue
+            any_reference = True
+            reference = ref_fz * s.spindle_rpm
+            ratio = s.feed / reference if reference > 0 else 0.0
+            if ratio > 1.5 and (s.tool not in worst
+                                or ratio > worst[s.tool][0]):
+                worst[s.tool] = (ratio, s, reference, from_pack)
+        if not any_reference:
+            res.add("INFO", t("cutting.plunge_skip",
+                              count=len(plunges)))
+        for tool in sorted(worst, key=lambda v: (v is None, v)):
+            ratio, s, reference, from_pack = worst[tool]
+            key = "cutting.plunge_coeff_pack" if from_pack \
+                else "cutting.plunge_coeff"
+            res.add("WARN", t(
+                key, tool=tool if tool is not None else "?",
+                feed=f"{s.feed:.0f}",
+                reference=f"{reference:.0f}",
+                ratio=f"{ratio:.1f}",
+                material=pack_mat.key if pack_mat else material,
+                tier=pack_mat.source_tier if pack_mat else ""),
+                s.line)
+
+    # --- ramp derating ------------------------------------------
+    # Normal-feed reference: chipload x flutes x rpm when both
+    # are known (flag or pack chipload, declared flutes), else
+    # the tool's own median XY cutting feed (relative, in-file).
+    # One reference per tool, never both -- no double derating.
+    # Ramp bands come from the pack when it declares them.
+    ramp_bands = pack.ramp_bands if pack and pack.ramp_bands \
+        else _RAMP_DERATE
+
+    def ramp_factor(angle_deg: float) -> float:
+        for limit, factor in ramp_bands:
+            if angle_deg <= limit:
+                return factor
+        return ramp_bands[-1][1]
+
+    ramps = []
+    for s in new_material:
+        if s.z0 is None or s.feed is None:
+            continue
+        xy = math.hypot(s.x1 - s.x0, s.y1 - s.y0)
+        dz = s.z0 - s.z1
+        if xy < 1.0 or dz < 0.5:
+            continue
+        angle = math.degrees(math.atan2(dz, xy))
+        if angle >= 1.0:
+            ramps.append((angle, s))
+    if ramps:
+        worst_ramp: dict[int | None, tuple[float, float, Segment,
+                                           float]] = {}
+        no_reference = False
+        for angle, s in ramps:
+            ref_fz, _ = chipload_ref(s.tool)
+            if ref_fz is not None and opts.flutes \
+                    and s.spindle_rpm:
+                reference = ref_fz * opts.flutes * s.spindle_rpm
+            else:
+                reference = _median(
+                    [x.feed for x in _xy_cutting(prog, s.tool)])
+            if not reference:
+                no_reference = True
+                continue
+            allowed = ramp_factor(angle) * reference
+            ratio = s.feed / allowed if allowed > 0 else 0.0
+            if ratio > 1.25 and (s.tool not in worst_ramp
+                                 or ratio > worst_ramp[s.tool][0]):
+                worst_ramp[s.tool] = (ratio, angle, s, allowed)
+        for tool in sorted(worst_ramp, key=lambda v: (v is None, v)):
+            ratio, angle, s, allowed = worst_ramp[tool]
+            res.add("WARN", t(
+                "cutting.ramp_warn",
+                tool=tool if tool is not None else "?",
+                angle=f"{angle:.0f}", feed=f"{s.feed:.0f}",
+                allowed=f"{allowed:.0f}",
+                factor=f"{ramp_factor(angle) * 100:.0f}"), s.line)
+        if no_reference and not worst_ramp:
+            res.add("INFO", t("cutting.ramp_skip",
+                              count=len(ramps)))
+
+    # --- per-tool XY judgements ----------------------------------
+    # Chip thinning (geometric), plus the pack-driven fz sanity
+    # band, section budget / stickout, and power estimate. The
+    # inferred stepover is shared: engagement unknown means the
+    # engagement-dependent judgements state their skip.
+    chip_rows = []
+    power_rows = []
+    any_xy_cutting = False
+    for tool in sorted({s.tool for s in prog.segments
+                        if s.tool is not None}):
+        segs = _xy_cutting(prog, tool)
+        if not segs:
+            continue
+        any_xy_cutting = True
+        diameter = _tool_diameter(prog, tool)
+        if not diameter:
+            res.add("INFO", t("cutting.chip_no_diameter", tool=tool))
+            continue
+        ae = _infer_stepover(prog, tool, diameter)
+        median_feed = _median([s.feed for s in segs])
+        median_rpm = _median([s.spindle_rpm for s in segs
+                              if s.spindle_rpm])
+        ap = _depth_per_pass(segs)
+
+        # fz sanity band (pack reference vs programmed fz)
+        ref_fz, from_pack = chipload_ref(tool)
+        if pack_mat is not None and ref_fz is not None:
+            if opts.flutes and median_feed and median_rpm:
+                fz_actual = median_feed / (median_rpm * opts.flutes)
+                ratio = fz_actual / ref_fz
+                data.setdefault("fz_band", []).append({
+                    "tool": tool,
+                    "fz_actual_mm": round(fz_actual, 4),
+                    "fz_reference_mm": round(ref_fz, 4),
+                    "ratio": round(ratio, 2)})
+                # Low side only warns when the reference feed
+                # is reachable: on a feed-capped desktop machine
+                # soft-material reference fz often implies a feed
+                # the machine cannot run, and warning about an
+                # unreachable band is noise, not risk.
+                ref_feed = ref_fz * opts.flutes * median_rpm
+                capped = ratio < 0.5 and reg.feed_max \
+                    and ref_feed > reg.feed_max
+                if capped:
+                    res.add("INFO", t(
+                        "cutting.fz_band_capped", tool=tool,
+                        fz=f"{fz_actual * 1000:.0f}",
+                        reference=f"{ref_fz * 1000:.0f}",
+                        ref_feed=f"{ref_feed:.0f}",
+                        cap=f"{reg.feed_max:.0f}",
+                        material=pack_mat.key))
+                elif ratio > 2.0 or ratio < 0.5:
+                    res.add("WARN", t(
+                        "cutting.fz_band", tool=tool,
+                        fz=f"{fz_actual * 1000:.0f}",
+                        reference=f"{ref_fz * 1000:.0f}",
+                        ratio=f"{ratio:.1f}",
+                        material=pack_mat.key,
+                        tier=pack_mat.source_tier))
+            elif not opts.flutes:
+                res.add("INFO", t("cutting.fz_skip_flutes",
+                                  tool=tool))
+
+        # stickout flexure (pack threshold; header stickout only,
+        # 0 means unset)
+        header = prog.tools.get(tool)
+        stickout = header.stickout if header else None
+        if pack is not None and pack.stickout_warn_ratio \
+                and stickout and stickout > 0:
+            ratio = stickout / diameter
+            if ratio > pack.stickout_warn_ratio:
+                res.add("WARN", t(
+                    "cutting.stickout_warn", tool=tool,
+                    stickout=f"{stickout:.0f}",
+                    diameter=f"{diameter:.2f}",
+                    ratio=f"{ratio:.0f}"))
+
+        if ae is None:
+            res.add("INFO", t("cutting.chip_unknown", tool=tool))
+            if pack_mat is not None and pack_mat.kc_j_mm3 \
+                    and pack.spindle_power_w:
+                res.add("INFO", t("cutting.power_skip", tool=tool))
+            continue
+
+        # section budget: actual ap x ae vs ideal section
+        if pack is not None and pack.section_side_doc_x_d \
+                and pack.section_side_woc_x_d and ap:
+            ideal = (pack.section_side_doc_x_d
+                     * pack.section_side_woc_x_d
+                     * diameter * diameter)
+            section = ap * min(ae, diameter)
+            ratio = section / ideal if ideal > 0 else 0.0
+            data.setdefault("section_budget", []).append({
+                "tool": tool, "ap_mm": round(ap, 3),
+                "ae_mm": round(ae, 3),
+                "section_mm2": round(section, 2),
+                "ideal_mm2": round(ideal, 2),
+                "ratio": round(ratio, 2)})
+            if ratio > 1.5:
+                res.add("WARN", t(
+                    "cutting.section_warn", tool=tool,
+                    ap=f"{ap:.1f}", ae=f"{ae:.1f}",
+                    section=f"{section:.0f}",
+                    ideal=f"{ideal:.0f}",
+                    ratio=f"{ratio:.1f}"))
+
+        # conditional power estimate: kc x MRR, formula shown;
+        # only with pack material kc + declared spindle power
+        # and inferred engagement (unknown ae skips above).
+        if pack_mat is not None and pack_mat.kc_j_mm3 \
+                and pack.spindle_power_w and ap and median_feed:
+            mrr = min(ae, diameter) * ap * median_feed  # mm3/min
+            power_w = pack_mat.kc_j_mm3 * mrr / 60.0
+            power_rows.append({
+                "tool": tool, "mrr_mm3_min": round(mrr),
+                "kc_j_mm3": pack_mat.kc_j_mm3,
+                "power_w": round(power_w, 1),
+                "spindle_power_w": pack.spindle_power_w})
+            key = "cutting.power_warn" \
+                if power_w > pack.spindle_power_w \
+                else "cutting.power_info"
+            res.add("WARN" if key == "cutting.power_warn"
+                    else "INFO", t(
+                        key, tool=tool,
+                        power=f"{power_w:.0f}",
+                        limit=f"{pack.spindle_power_w:.0f}",
+                        kc=f"{pack_mat.kc_j_mm3:g}",
+                        mrr=f"{mrr:.0f}",
+                        material=pack_mat.key,
+                        tier=pack_mat.source_tier))
+
+        # chip thinning (geometric compensation factor)
+        if ae >= diameter:
+            res.add("INFO", t("cutting.chip_full", tool=tool,
+                              ae=f"{ae:.2f}",
+                              diameter=f"{diameter:.2f}"))
+            continue
+        ratio_d_ae = diameter / ae
+        factor = 0.5 * ratio_d_ae / math.sqrt(ratio_d_ae - 1.0)
+        chip_rows.append({
+            "tool": tool, "diameter_mm": diameter,
+            "stepover_mm": round(ae, 3),
+            "engagement_pct": round(100.0 * ae / diameter, 1),
+            "compensation_factor": round(factor, 3),
+            "effective_fz_pct": round(100.0 / factor, 1)})
+        if factor < 1.10:
+            continue
+        key = "cutting.chip_warn" if (factor >= 1.25 and material) \
+            else "cutting.chip_info"
+        res.add("WARN" if key == "cutting.chip_warn" else "INFO", t(
+            key, tool=tool, ae=f"{ae:.2f}",
+            diameter=f"{diameter:.2f}",
+            pct=f"{100.0 * ae / diameter:.0f}",
+            effective=f"{100.0 / factor:.0f}",
+            factor=f"{factor:.2f}"))
+    if chip_rows:
+        data["chip_thinning"] = chip_rows
+    if power_rows:
+        data["power_estimate"] = power_rows
+    if not plunges and not ramps and not any_xy_cutting:
+        res.add("INFO", t("cutting.not_applicable"))
+    return res
 
 
 def _tool_kind(tool: int | None,
@@ -1298,7 +1814,18 @@ def check_modal(prog: Program, reg: Registry,
                 prog.coordinate_uncertain_from
     if data:
         res.data = data
+    # Findings in file line order (unlined summaries last), so the
+    # detail reads top-to-bottom through the program.
+    res.findings.sort(key=lambda f: (f.line is None, f.line or 0))
     return res
+
+
+_SIDES = ("north", "east", "south", "west")
+
+
+def _side_list(sides: list[str]) -> str:
+    return "/".join(t(f"walls.side.{s}") for s in sides) \
+        if sides else t("report.none")
 
 
 def _polygon_north_at(poly: list[list[float]], x: float) -> float | None:
@@ -1320,57 +1847,134 @@ def _polygon_north_at(poly: list[list[float]], x: float) -> float | None:
 
 def check_north_overhang(prog: Program, reg: Registry,
                          opts: Options) -> CheckResult:
+    """Blank edges vs enclosure walls, all four sides.
+
+    Desktop machines generally have walls on every side; a side
+    is judged only when its overhang limit is registered in the
+    machine config. An unregistered side (or a side whose blank
+    edge was not declared) is explicitly unknown -- the check
+    then reads SKIP, never an assumed-clear PASS. The check id
+    stays "north-overhang" for JSON compatibility; the title
+    names all four sides. North keeps its wire-band sub-limit.
+    Overhang per side = how far the blank edge extends beyond
+    the job's extreme tool position toward that side."""
     res = CheckResult("north-overhang", t("title.north"))
-    samples: list[tuple[float, float]] = []  # (x, north edge y)
+    bounds = prog.tool_centre_bounds()
+    # Blank edges by side (plate frame); None = not declared.
+    edges: dict[str, float | None] = {
+        "north": opts.blank_north, "east": opts.blank_east,
+        "south": opts.blank_south, "west": opts.blank_west}
+    north_samples: list[tuple[float, float]] = []
     if opts.blank_polygon:
-        xs = sorted({p[0] for p in opts.blank_polygon})
+        xs = [q[0] for q in opts.blank_polygon]
+        ys = [q[1] for q in opts.blank_polygon]
+        edges = {"north": max(ys), "east": max(xs),
+                 "south": min(ys), "west": min(xs)}
+        sample_xs = sorted(set(xs))
         if min(xs) < reg.wire_band_x_min < max(xs):
-            xs.append(reg.wire_band_x_min)
-        for x in xs:
+            sample_xs.append(reg.wire_band_x_min)
+        for x in sample_xs:
             y = _polygon_north_at(opts.blank_polygon, x)
             if y is not None:
-                samples.append((x, y))
+                north_samples.append((x, y))
     elif opts.blank_north is not None:
         east = opts.blank_east if opts.blank_east is not None \
             else reg.box_x[1]
-        samples.append((east, opts.blank_north))
+        north_samples.append((east, opts.blank_north))
         if east >= reg.wire_band_x_min:
-            samples.append((reg.wire_band_x_min, opts.blank_north))
-    else:
+            north_samples.append(
+                (reg.wire_band_x_min, opts.blank_north))
+    if all(v is None for v in edges.values()):
         res.status = "SKIP"
-        res.add("INFO", t("north.no_blank"))
+        res.add("INFO", t("walls.no_blank"))
+        res.add("INFO", t("walls.unregistered",
+                          sides=_side_list(
+                              [s for s in _SIDES
+                               if s not in reg.walls])))
+        res.data = {"walls": {s: {"status": "unknown",
+                                  "limit_mm": (reg.walls[s]["limit"]
+                                               if s in reg.walls
+                                               else None)}
+                              for s in _SIDES}}
         return res
-    min_y = opts.min_tool_y if opts.min_tool_y is not None \
-        else prog.min_tool_y()
-    if min_y is None:
+    if bounds is None:
         res.status = "SKIP"
         res.add("INFO", t("north.no_motion"))
         return res
-    over_all = max(y - min_y for _, y in samples)
-    band = [y - min_y for x, y in samples if x >= reg.wire_band_x_min - EPS]
-    over_band = max(band) if band else None
-    if over_band is not None and over_band > reg.wire_band_D + EPS:
-        res.add("FAIL", t("north.wire_fail",
-                          xmin=f"{reg.wire_band_x_min:.0f}",
-                          over=f"{over_band:.2f}", miny=f"{min_y:.2f}",
-                          limit=reg.wire_band_D))
-    if over_all > reg.north_D + EPS:
-        res.add("FAIL", t("north.wall_fail", over=f"{over_all:.2f}",
-                          miny=f"{min_y:.2f}", limit=reg.north_D))
-    if res.status != "FAIL":
-        worst = max(v for v in (over_all, over_band or 0.0))
-        limit = reg.wire_band_D if over_band is not None and \
-            over_band >= over_all else reg.north_D
-        if worst > limit - reg.north_warn_band:
-            res.add("WARN", t("north.warn", over=f"{worst:.2f}",
-                              band=f"{reg.north_warn_band:.0f}",
-                              limit=f"{limit:.1f}"))
-        else:
-            res.add("INFO", t("north.info", over=f"{worst:.2f}",
-                              limit=f"{limit:.1f}",
-                              miny=f"{min_y:.2f}"))
+    min_x, min_y, max_x, max_y = bounds
+    if opts.min_tool_y is not None:
+        min_y = opts.min_tool_y
+    # Overhang toward each side, from the extreme tool position.
+    overhang = {
+        "north": (max(y for _, y in north_samples) - min_y
+                  if north_samples else None),
+        "east": (edges["east"] - min_x
+                 if edges["east"] is not None else None),
+        "south": (max_y - edges["south"]
+                  if edges["south"] is not None else None),
+        "west": (max_x - edges["west"]
+                 if edges["west"] is not None else None),
+    }
+    data: dict[str, dict] = {}
+    unknown: list[str] = []
+    for side in _SIDES:
+        wall = reg.walls.get(side)
+        over = overhang[side]
+        entry = {"status": "unknown", "overhang_mm": (
+                     round(over, 2) if over is not None else None),
+                 "limit_mm": wall["limit"] if wall else None,
+                 "provenance": wall.get("provenance") if wall
+                 else None}
+        data[side] = entry
+        if wall is None or over is None:
+            unknown.append(side)
+            continue
+        limit = wall["limit"]
+        if side == "north":
+            band = [y - min_y for x, y in north_samples
+                    if x >= reg.wire_band_x_min - EPS]
+            over_band = max(band) if band else None
+            if over_band is not None and \
+                    over_band > reg.wire_band_D + EPS:
+                entry["status"] = "FAIL"
+                res.add("FAIL", t(
+                    "north.wire_fail",
+                    xmin=f"{reg.wire_band_x_min:.0f}",
+                    over=f"{over_band:.2f}", miny=f"{min_y:.2f}",
+                    limit=reg.wire_band_D))
+        if over > limit + EPS:
+            entry["status"] = "FAIL"
+            if side == "north":
+                res.add("FAIL", t("north.wall_fail",
+                                  over=f"{over:.2f}",
+                                  miny=f"{min_y:.2f}", limit=limit))
+            else:
+                res.add("FAIL", t("walls.wall_fail",
+                                  side=t(f"walls.side.{side}"),
+                                  over=f"{over:.2f}", limit=limit))
+        elif entry["status"] != "FAIL":
+            if over > limit - reg.north_warn_band:
+                entry["status"] = "WARN"
+                res.add("WARN", t("walls.warn",
+                                  side=t(f"walls.side.{side}"),
+                                  over=f"{over:.2f}",
+                                  band=f"{reg.north_warn_band:.0f}",
+                                  limit=f"{limit:.1f}"))
+            else:
+                entry["status"] = "PASS"
+                res.add("INFO", t("walls.info",
+                                  side=t(f"walls.side.{side}"),
+                                  over=f"{over:.2f}",
+                                  limit=f"{limit:.1f}"))
+    if unknown:
+        res.add("INFO", t("walls.unknown",
+                          sides=_side_list(unknown)))
+        if res.status == "PASS":
+            # Unknown sides are not assumed clear: the area
+            # belongs on the conclusion's not-checked surface.
+            res.status = "SKIP"
+    res.data = {"walls": data}
     return res
-
 
 def check_gantry_fit(prog: Program, reg: Registry,
                      opts: Options) -> CheckResult:
@@ -1394,7 +1998,11 @@ def check_gantry_fit(prog: Program, reg: Registry,
             east = opts.blank_east if opts.blank_east is not None \
                 else reg.box_x[1]
             obstacles.append(Obstacle(
-                t("name.blank"), opts.blank_west, 0.0, east,
+                t("name.blank"),
+                opts.blank_west if opts.blank_west is not None
+                else 0.0,
+                opts.blank_south if opts.blank_south is not None
+                else 0.0, east,
                 opts.blank_north, opts.stock_thickness))
     if not obstacles:
         res.status = "SKIP"
@@ -1534,19 +2142,23 @@ def check_spindle_box(prog: Program, reg: Registry,
     tol = reg.stickout_estimate_tolerance
 
     motion: dict[int, list[Segment]] = {}
-    unattributed = 0
+    unattributed_lines: list[int] = []
     for s in prog.segments:
         if s.kind in ("feed", "rapid"):
             if s.tool is not None:
                 motion.setdefault(s.tool, []).append(s)
             else:
-                unattributed += 1
+                unattributed_lines.append(s.line)
+    unattributed = len(unattributed_lines)
     if not motion:
         if unattributed:
             # Motion exists but no tool number anywhere: the
             # sweep is unverified, not inapplicable.
             res.add("WARN", t("spindle.unattributed",
-                              count=unattributed))
+                              count=unattributed,
+                              lines=", ".join(str(n) for n in
+                                              unattributed_lines[:5])),
+                    unattributed_lines[0])
             res.data = {"stickout_sources": {},
                         "unattributed_segments": unattributed}
             return res
@@ -1559,7 +2171,10 @@ def check_spindle_box(prog: Program, reg: Registry,
         # are counted at INFO. Only a file with no tool number
         # at all (handled above) earns the WARN.
         res.add("INFO", t("spindle.unattributed",
-                          count=unattributed))
+                          count=unattributed,
+                          lines=", ".join(str(n) for n in
+                                          unattributed_lines[:5])),
+                unattributed_lines[0])
 
     # One-time determination: can the gantry opening constrain the box?
     overlap = None
@@ -1865,16 +2480,25 @@ def check_machine_identity(declared, reg: Registry) -> CheckResult:
 
 def run_checks(prog: Program, reg: Registry, lib: Library | None,
                opts: Options) -> list[CheckResult]:
+    return run_checks_detailed(prog, reg, lib, opts)[0]
+
+
+def run_checks_detailed(prog: Program, reg: Registry,
+                        lib: Library | None, opts: Options):
+    """(results, resolved tools) -- the setup sheet reuses the
+    same tool resolution the checks judged with."""
     tools, tool_result = resolve_tools(prog, lib, reg, opts)
-    return [
+    max_dia = lib.max_cutting_diameter() if lib is not None else None
+    return ([
         check_machine_identity(prog.machine, reg),
-        check_travel_box(prog, reg, tools),
+        check_travel_box(prog, reg, tools, max_dia),
         check_setter_zone(prog, reg, tools, opts),
         check_z_floor(prog, reg, opts),
         tool_result,
         check_modal(prog, reg, opts),
+        check_cutting_params(prog, reg, opts),
         check_north_overhang(prog, reg, opts),
         check_gantry_fit(prog, reg, opts),
         check_zone_overlap(prog, reg, opts),
         check_spindle_box(prog, reg, tools, opts),
-    ]
+    ], tools)

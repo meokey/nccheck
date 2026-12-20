@@ -95,7 +95,12 @@ def test_shipped_unit_resolves_equal_to_legacy_private():
     reg = resolve_registry(_shipped_unit_id())
     old = Registry.load(PRIVATE)
     for f in dataclasses.fields(Registry):
-        if f.name in ("plugin_chain", "source_path"):
+        if f.name in ("plugin_chain", "source_path",
+                      "modal_default_plane",
+                      "modal_default_coolant",
+                      "rapid_rate_mm_min"):
+            # Model-layer registrations the legacy private
+            # registry predates (like vendor_url below).
             continue
         if f.name == "identity":
             # vendor_url is model-layer courtesy data the legacy

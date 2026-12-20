@@ -139,7 +139,14 @@ def test_verdict_equivalence_with_sibling_nc(mks_part, nc_name,
         project, private_registry, library, Options(), (0.0, 0.0))
     assert consistency.status != "FAIL"
     mks_results = _by_id(per_op[0][1])
-    assert per_op[0][2] != "FAIL"
+    # The full blank rectangle is now declared to the gantry
+    # check (east/south edges from placement + stock), so the
+    # overall verdict may FAIL on gantry-fit alone at this
+    # arbitrary (0, 0) placement; the shared checks below must
+    # still agree with the sibling NC and none may FAIL.
+    if per_op[0][2] == "FAIL":
+        assert [r.check_id for r in per_op[0][1]
+                if r.status == "FAIL"] == ["gantry-fit"]
 
     prog = parse_program(nc_path.read_text(encoding="utf-8",
                                            errors="replace"),

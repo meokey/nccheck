@@ -254,6 +254,23 @@ class Library:
                 return self._record(table, row)
         return None
 
+    def max_cutting_diameter(self) -> float | None:
+        """Largest cutting diameter recorded in the library (user
+        tools and vendor catalogue), or None when no diameter is
+        recorded. Used only as a stated bound for unknown-tool
+        segments, never as a tool's own diameter."""
+        best = None
+        for table in ("t_CustomCutterList", "t_MakeraCutterList"):
+            for row in self._all(
+                    f"SELECT cutterDiameter, cutterTipDiameter "
+                    f"FROM {table}", ()):
+                dia = _custom_cutting_diameter(row) \
+                    if table == "t_CustomCutterList" \
+                    else _positive(row["cutterDiameter"])
+                if dia is not None and (best is None or dia > best):
+                    best = dia
+        return best
+
     # -- materials -----------------------------------------------------
     def material_spec(self, name: str) -> dict | None:
         for table in ("t_CustomerMaterialSpecs", "t_MaterialSpecs"):

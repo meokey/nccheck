@@ -1,0 +1,98 @@
+{
+ "_comment": "DATA PACK TEMPLATE -- copy this file to config/datapack.private.json (or pass your copy with --datapack PATH) and edit in YOUR OWN values. A data pack is your private cutting-data layer: material constants, derating coefficients and presets that the cutting-parameter checks judge against. It stays on your machine; the checker never uploads it. Every number below is an ILLUSTRATIVE placeholder showing the shape and order of magnitude only -- replace each one with your own measurement, your CAM preset, or a reference you trust, and record where it came from in provenance. Delete sections you do not use: absent data skips its judgement loudly, never guesses. Full field-by-field documentation: docs/datapack.md.",
+ "chipload_curve": {
+  "_comment": "How reference chipload scales with tool diameter: [diameter_mm, chipload_mm] anchor points, ascending, linearly interpolated, clamped at the ends. ref_diameter_mm is the diameter at which each material's ipt_ref_mm is stated. The illustrative points below follow the common shape fz about 0.5% of diameter for small tools, saturating for large ones; replace with your own anchors or delete the section to use fz_pct_diameter alone.",
+  "points_mm": [
+   [
+    1.0,
+    0.005
+   ],
+   [
+    3.0,
+    0.015
+   ],
+   [
+    6.0,
+    0.03
+   ],
+   [
+    12.7,
+    0.06
+   ],
+   [
+    25.4,
+    0.09
+   ]
+  ],
+  "provenance": "ILLUSTRATIVE shape only",
+  "ref_diameter_mm": 12.7,
+  "source_tier": "user-declared"
+ },
+ "derating": {
+  "_comment": "Reference derating coefficients. ramp_bands_deg_factor: [max ramp angle in degrees, feed factor] bands for ramp entry. slot_factor: chipload/surface-speed factor at full-width slotting vs side milling. section_budget: ideal cutting section as multiples of tool diameter (side_doc_x_d deep x side_woc_x_d wide); when actual depth x engagement exceeds the budget section the check warns and advises keeping chipload and reducing depth. stickout_warn_ratio: warn when tool stickout exceeds this multiple of tool diameter (long stickout flexes; reduce depth before feed). plunge_surface_speed_pct: guidance band recorded for reference. All values illustrative.",
+  "plunge_surface_speed_pct": [
+   50,
+   70
+  ],
+  "provenance": "ILLUSTRATIVE coefficients -- tune to your machine",
+  "ramp_bands_deg_factor": [
+   [
+    2.5,
+    1.0
+   ],
+   [
+    5.0,
+    0.75
+   ],
+   [
+    15.0,
+    0.5
+   ],
+   [
+    30.0,
+    0.25
+   ],
+   [
+    45.0,
+    0.05
+   ]
+  ],
+  "section_budget": {
+   "side_doc_x_d": 1.5,
+   "side_woc_x_d": 0.25,
+   "slot_doc_x_d": 0.5
+  },
+  "slot_factor": 0.75,
+  "source_tier": "user-declared",
+  "stickout_warn_ratio": 8.0
+ },
+ "machine": {
+  "_comment": "Your machine declarations. spindle_power_w: rated spindle power in watts; enables the power estimate (power = kc x MRR) to warn when estimated cutting power exceeds it. Example below is illustrative.",
+  "provenance": "example only -- replace with your machine's rating and where you read it",
+  "source_tier": "user-declared",
+  "spindle_power_w": 200
+ },
+ "materials": {
+  "_comment": "One entry per material YOU cut. The key is your name for it; aliases are other spellings the checker should recognise in --material or the file header (matching is case/punctuation-insensitive, longest alias wins). kc_j_mm3: specific cutting energy, joules per cubic millimetre removed -- the power estimate is kc x material-removal-rate. kp_hp_per_in3_min: the imperial twin of kc (kc is about 2.73 x kp); record either or both. hardness_hb: Brinell hardness, recorded for reference; no check judges on it yet. sfm_hss_baseline: baseline surface speed in SFM on the HSS scale, reference only. ipt_ref_mm: reference chipload fz in mm/tooth at chipload_curve.ref_diameter_mm; scaled to other diameters by the curve shape. fz_pct_diameter: alternative anchor, fz as a percentage of tool diameter (small tools are often near 0.5). source_tier: where the numbers came from -- user-measured, user-declared, vendor-published, or third-party-reference; findings name the tier so a reference band never masquerades as vendor data. provenance: free text, your source note.",
+  "example-material": {
+   "aliases": [
+    "example",
+    "my stock"
+   ],
+   "fz_pct_diameter": 0.5,
+   "hardness_hb": 100,
+   "ipt_ref_mm": 0.1,
+   "kc_j_mm3": 0.5,
+   "provenance": "ILLUSTRATIVE placeholder values -- replace with your own",
+   "sfm_hss_baseline": 300,
+   "source_tier": "user-declared"
+  }
+ },
+ "presets": {
+  "_comment": "Free-form named values you want recorded with the pack (your CAM preset chiploads, a favourite surfacing feed, ...). No check reads presets yet; they are your notebook page inside the pack.",
+  "example_preset_chipload_mm": 0.04,
+  "provenance": "ILLUSTRATIVE",
+  "source_tier": "user-declared"
+ },
+ "schema": 1
+}

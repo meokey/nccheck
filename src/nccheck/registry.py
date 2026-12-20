@@ -368,6 +368,23 @@ class Registry:
     # None / unset for a plain single-file registry).
     plugin_chain: PluginChain | None = None
     source_path: Path | None = None
+    # Enclosure walls per side ("walls" section; north is fed by
+    # the legacy north_wall section): side -> {"limit": max blank
+    # overhang mm, "provenance": str|None}. A side absent here is
+    # unregistered -- explicitly unknown, never assumed clear:
+    # desktop machines generally have walls on every side, and
+    # only registered data may judge one.
+    walls: dict = field(default_factory=dict)
+    # Registered modal defaults ("modal_defaults" section): the
+    # machine's power-on plane / coolant system, shown in the
+    # modal readout labelled as registered defaults when the file
+    # never sets them. Absent = unknown, never guessed.
+    modal_default_plane: str | None = None
+    modal_default_coolant: str | None = None
+    # Registered rapid rate ("limits.rapid_rate_mm_min"): the rate
+    # G0 moves run at, for the setup-sheet time estimate. Absent
+    # = rapid time unknown, not estimated from a feed cap.
+    rapid_rate_mm_min: float | None = None
 
     def profile_width_at(self, z: float) -> float | None:
         """Clear width of the gantry opening at height z (piecewise
@@ -489,6 +506,53 @@ class Registry:
                     f"limits.line_length_max must be a whole "
                     f"number of bytes, got {value:g}")
             return int(value)
+
+        def _walls():
+            raw = data.get("walls", {})
+            if not isinstance(raw, dict):
+                raise ValueError(
+                    "walls section must be a JSON object keyed by "
+                    "side (north/east/south/west)")
+            out = {"north": {
+                "limit": num("north_wall.D", nw["D"], minimum=0.0),
+                "provenance": _clean_text(nw.get("provenance"))}}
+            for side, entry in raw.items():
+                if side.startswith("_"):
+                    continue
+                if side not in ("north", "east", "south", "west"):
+                    raise ValueError(
+                        f"walls.{side}: unknown side (expected "
+                        "north/east/south/west)")
+                if not isinstance(entry, dict) or \
+                        entry.get("limit") is None:
+                    raise ValueError(
+                        f"walls.{side} must be an object with a "
+                        "'limit' (max blank overhang in mm); omit "
+                        "the side entirely when it is unregistered")
+                out[side] = {
+                    "limit": num(f"walls.{side}.limit",
+                                 entry["limit"], minimum=0.0),
+                    "provenance": _clean_text(
+                        entry.get("provenance"))}
+            return out
+
+        def _modal_defaults():
+            raw = data.get("modal_defaults", {})
+            if not isinstance(raw, dict):
+                raise ValueError(
+                    "modal_defaults section must be a JSON object")
+            plane = _clean_text(raw.get("plane"))
+            if plane is not None and plane not in ("G17", "G18", "G19"):
+                raise ValueError(
+                    f"modal_defaults.plane must be G17/G18/G19, "
+                    f"got {plane!r}")
+            coolant = _clean_text(raw.get("coolant"))
+            if coolant is not None and coolant not in (
+                    "air", "mist", "flood", "none"):
+                raise ValueError(
+                    f"modal_defaults.coolant must be "
+                    f"air/mist/flood/none, got {coolant!r}")
+            return plane, coolant
 
         gp = data.get("gantry_profile", {})
         sb = data.get("spindle_box", {})
@@ -612,6 +676,10 @@ class Registry:
             audit_box_margin_mm=num(
                 "runlog_audit.box_margin_mm",
                 ra.get("box_margin_mm", 0.0), minimum=0.0),
+            walls=_walls(),
+            modal_default_plane=_modal_defaults()[0],
+            modal_default_coolant=_modal_defaults()[1],
+            rapid_rate_mm_min=_cap("rapid_rate_mm_min"),
         )
 
     @classmethod

@@ -41,7 +41,8 @@ _EN = {
     "title.z_floor": "Z floor (no plunge-through)",
     "title.tool_data": "Tool data vs library database",
     "title.modal": "Units, feed scan and spindle/feed caps",
-    "title.north": "Blank north edge vs north wall",
+    "title.cutting": "Plunge/ramp feed and chip thinning",
+    "title.north": "Blank edges vs enclosure walls",
     "title.gantry_fit": "Declared obstacles vs gantry profile (3D)",
     "title.zone_overlap": "Declared obstacles vs machine forbidden zones",
     "title.spindle_box": "Spindle assembly sweep (3D moving obstacle)",
@@ -109,9 +110,15 @@ _EN = {
         "coordinate frame unverified; box results assume plate "
         "coordinates (G53 lines converted)",
     "travel.unknown_radius":
-        "{count} move(s) have no known tool diameter, so the disc "
-        "overhang past the travel box could not be judged for them "
-        "(radius not assumed to be zero)",
+        "{count} move(s) (line(s) {lines}) have no known tool "
+        "diameter, so the disc overhang past the travel box could "
+        "not be judged for them (radius not assumed to be zero)",
+    "travel.unknown_radius_bounded":
+        "{count} move(s) (line(s) {lines}) have no known tool "
+        "diameter, but the nearest travel-box edge is {clear} mm "
+        "away -- more than the radius of the largest tool in the "
+        "library (dia {bound} mm, the stated bound) -- so no "
+        "library tool's disc can reach an edge from there",
     # ---- setter zone --------------------------------------------------
     "setter.span": "tool tip at {lo}..{hi} mm above the plate along this move",
     "setter.column_hit":
@@ -125,7 +132,8 @@ _EN = {
         "tool-tip heights unknown (stock thickness not provided and no "
         "machine-frame Z); zone check skipped",
     "setter.unknown_radius":
-        "{count} low move(s) have no known tool diameter; the blade "
+        "{count} low move(s) (line(s) {lines}) have no known tool "
+        "diameter; the blade "
         "radius was taken as zero for them, so a disc-edge "
         "intersection with the setter zone is unverified",
     # ---- Z floor ------------------------------------------------------
@@ -351,9 +359,27 @@ _EN = {
         "suspect data, not machine data -- replace it with a "
         "real value or remove it",
     # ---- north overhang ----------------------------------------------
-    "north.no_blank":
-        "no blank placement given (--blank-north or --blank-polygon); "
-        "north-overhang check skipped",
+    "walls.no_blank":
+        "no blank placement given (--blank-north/east/south/west or "
+        "--blank-polygon); blank-vs-walls check skipped",
+    "walls.unregistered":
+        "wall limit not registered for: {sides} (desktop machines "
+        "generally have walls on every side; an unregistered side "
+        "is unknown, never assumed clear)",
+    "walls.unknown":
+        "not judged (wall limit unregistered or blank edge not "
+        "declared): {sides} -- unknown, not assumed clear",
+    "walls.side.north": "north",
+    "walls.side.east": "east",
+    "walls.side.south": "south",
+    "walls.side.west": "west",
+    "walls.wall_fail":
+        "blank {side} edge overhangs by {over} mm beyond the "
+        "extreme tool position; {side} wall limit is {limit} mm",
+    "walls.warn":
+        "{side} overhang {over} mm is within {band} mm of the "
+        "{limit} mm wall limit",
+    "walls.info": "{side} overhang {over} mm vs wall limit {limit} mm",
     "north.no_motion": "no motion in file; job table position unknown",
     "north.wire_fail":
         "in the wire band (X >= {xmin}) the blank north edge overhangs "
@@ -362,10 +388,6 @@ _EN = {
     "north.wall_fail":
         "blank north edge overhangs by {over} mm (north edge minus min "
         "tool Y {miny}); wall limit is {limit} mm",
-    "north.warn":
-        "north overhang {over} mm is within {band} mm of the {limit} mm "
-        "limit",
-    "north.info": "north overhang {over} mm vs limit {limit} mm (min tool Y {miny})",
     # ---- gantry fit ---------------------------------------------------
     "gantry.no_obstacles":
         "no declared obstacles (--obstacle / --obstacles-json) and no "
@@ -480,8 +502,9 @@ _EN = {
         "(tier 3), so the box height band cannot be determined; "
         "record a measured stickout to settle it",
     "spindle.unattributed":
-        "{count} motion segment(s) carry no tool number, so the "
-        "spindle-box sweep could not be judged for them",
+        "{count} motion segment(s) (line(s) {lines}) carry no tool "
+        "number, so the spindle-box sweep could not be judged "
+        "for them",
     # ---- parser / library --------------------------------------------
     "lib.snapshot":
         "repository snapshot {name} (dated {date}; confirmed current baseline)",
@@ -505,13 +528,23 @@ _EN = {
     "cli.help.db": "tool/material library database (default: auto-discovered)",
     "cli.help.stock":
         "stock thickness in mm (default: file header, then library material spec)",
+    "cli.help.material":
+        "declared material name for cutting-parameter checks "
+        "(default: file header material)",
+    "cli.help.chipload":
+        "declared nominal chip load fz in mm/tooth for plunge/ramp "
+        "coefficient checks (default: undeclared, judgement skipped)",
+    "cli.help.flutes":
+        "declared flute count for ramp derating reference "
+        "(default: undeclared)",
     "cli.help.skin":
         "allowed plunge-through allowance in mm (default: registry value)",
     "cli.help.margin":
         "extra margin around the tool-setter zone in mm (default: registry value)",
     "cli.help.blank_north": "blank north edge, plate-frame Y",
     "cli.help.blank_east": "blank east edge, plate-frame X",
-    "cli.help.blank_west": "blank west edge, plate-frame X (default 0)",
+    "cli.help.blank_south": "blank south edge, plate-frame Y",
+    "cli.help.blank_west": "blank west edge, plate-frame X",
     "cli.help.blank_polygon":
         "JSON file with the blank outline as [[x, y], ...] in plate coordinates",
     "cli.help.min_tool_y":
@@ -585,6 +618,196 @@ _EN = {
         "declared model {declared} — no public model plugin found; "
         "standalone (no inherited layer)",
     "plugin.binding_model_only": "model plugin {model} only (no unit layer)",
+    # ---- setup sheet + modal readout (expert layer) -------------------
+    # ---- cutting-parameter coefficients -------------------------------
+    "cutting.skip_project":
+        "project file: plunge/ramp and chip-thinning coefficient "
+        "checks need a programmed modal stream; skipped",
+    "cutting.plunge_skip":
+        "{count} plunge move(s) into material: plunge-feed "
+        "coefficient judgement skipped -- no chipload declared "
+        "(declare --chipload mm/tooth to enable; reference plunge "
+        "feed = chipload x rpm, surface speed 50-70% of slotting)",
+    "cutting.plunge_coeff":
+        "tool {tool}: plunge feed F{feed} is {ratio}x the "
+        "coefficient reference F{reference} (declared chipload x "
+        "rpm; third-party reference band, surface speed guidance "
+        "50-70% of slotting) -- check the plunge preset",
+    "cutting.ramp_warn":
+        "tool {tool}: ramp entry at {angle} deg runs F{feed}, above "
+        "the derated reference F{allowed} ({factor}% of normal feed "
+        "by ramp angle; third-party reference band; over 5 deg "
+        "surface speed guidance is half) -- check the ramp feed",
+    "cutting.ramp_skip":
+        "{count} ramp entr(ies) into material: no normal-feed "
+        "reference in file and no chipload/flutes declared; ramp "
+        "derating judgement skipped",
+    "cutting.chip_warn":
+        "tool {tool}: stepover {ae} mm on a {diameter} mm tool "
+        "({pct}% engagement) thins the chip to ~{effective}% of "
+        "nominal fz -- friction/heat risk; compensation is feed "
+        "x{factor} (geometric chip-thinning factor, within feed "
+        "and spindle limits)",
+    "cutting.chip_info":
+        "tool {tool}: stepover {ae} mm on a {diameter} mm tool "
+        "({pct}% engagement); effective chip thickness ~{effective}% "
+        "of nominal fz, compensation factor x{factor} (geometric; "
+        "declare --material for a risk judgement)",
+    "cutting.chip_full":
+        "tool {tool}: inferred stepover {ae} mm >= tool diameter "
+        "{diameter} mm (full engagement); no chip-thinning judgement",
+    "cutting.chip_unknown":
+        "tool {tool}: radial engagement could not be inferred "
+        "(no recognisable raster passes); chip-thinning judgement "
+        "skipped, not guessed",
+    "cutting.chip_no_diameter":
+        "tool {tool}: tool diameter not stated; chip-thinning "
+        "judgement skipped",
+    "cutting.not_applicable":
+        "no plunge, ramp, or XY cutting moves; cutting-parameter "
+        "coefficient checks not applicable",
+
+    "cli.help.datapack":
+        "private data pack JSON with your own material constants "
+        "and derating coefficients (default: datapack.private.json "
+        "beside the registry config when present; 'none' disables)",
+    "cli.help.color":
+        "colour output: auto (terminal only, honours NO_COLOR), "
+        "always, or never",
+    "cli.line_datapack": "  data pack        : {value}",
+    "cutting.pack_used":
+        "data pack material '{material}' matched "
+        "({tier} reference band): chipload lookup, fz band, "
+        "section budget and power estimate judge against your "
+        "pack values, WARN at most",
+    "cutting.pack_no_material":
+        "declared material '{material}' has no entry in the data "
+        "pack; pack-driven judgements skipped, not approximated",
+    "cutting.plunge_coeff_pack":
+        "tool {tool}: plunge feed F{feed} is {ratio}x the "
+        "data-pack reference F{reference} (pack chipload for "
+        "'{material}' x rpm; {tier} reference band, surface "
+        "speed guidance 50-70% of slotting) -- check the plunge "
+        "preset",
+    "cutting.fz_band":
+        "tool {tool}: programmed fz about {fz} um/tooth is "
+        "{ratio}x the data-pack reference {reference} um/tooth "
+        "for '{material}' ({tier} reference band; outside the "
+        "0.5-2x sanity band -- very high risks overload, very "
+        "low rubs and heats) -- check the feed preset",
+    "cutting.fz_band_capped":
+        "tool {tool}: programmed fz about {fz} um/tooth is far "
+        "below the data-pack reference {reference} um/tooth for "
+        "'{material}', but that reference implies feed "
+        "F{ref_feed}, above the machine feed cap F{cap} -- the "
+        "reference band is unreachable on this machine, so no "
+        "low-fz warning",
+    "cutting.fz_skip_flutes":
+        "tool {tool}: fz sanity band skipped -- flute count not "
+        "declared (declare --flutes to enable)",
+    "cutting.stickout_warn":
+        "tool {tool}: stickout {stickout} mm is {ratio}x the "
+        "{diameter} mm diameter -- long stickout flexes; keep "
+        "chipload and reduce depth of cut before reducing feed "
+        "(data-pack reference threshold)",
+    "cutting.section_warn":
+        "tool {tool}: cutting section depth {ap} mm x engagement "
+        "{ae} mm = {section} mm2 is {ratio}x the data-pack ideal "
+        "section {ideal} mm2 -- over-budget section is repaid in "
+        "torque; keep chipload and reduce depth of cut",
+    "cutting.power_warn":
+        "tool {tool}: estimated cutting power {power} W exceeds "
+        "the declared spindle power {limit} W (power = kc x MRR "
+        "= {kc} J/mm3 x {mrr} mm3/min / 60; '{material}', "
+        "{tier} reference band) -- reduce depth, engagement, or "
+        "feed",
+    "cutting.power_info":
+        "tool {tool}: estimated cutting power {power} W of "
+        "declared {limit} W (power = kc x MRR = {kc} J/mm3 x "
+        "{mrr} mm3/min / 60; '{material}', {tier} reference "
+        "band; engagement inferred from stepover)",
+    "cutting.power_skip":
+        "tool {tool}: power estimate skipped -- radial "
+        "engagement could not be inferred, so MRR is unknown; "
+        "not guessed",
+    "setup.header": "Setup sheet:",
+    # ---- conclusion-first report --------------------------------------
+    "report.conclusion_header": "Conclusion:",
+    "report.verdict_counts":
+        "  verdict {verdict} -- {fail} FAIL, {warn} WARN, "
+        "{skip} not checked, {pass_} no issue found "
+        "(of {total} check areas)",
+    "report.ok_areas": "  No issue found: {areas}",
+    "report.risk_areas": "  Risk to review: {areas}",
+    "report.unknown_areas": "  Not checked / unknown: {areas}",
+    "report.none": "none",
+    "report.not_guarantee":
+        "  A clean verdict means no problem was found by the checks "
+        "that ran -- it is not a guarantee the job is safe to run.",
+    "report.detail_header": "Details:",
+    "report.expert_header": "Expert data:",
+    "setup.method_note":
+        "  method: travel extents are min/max tool-centre segment "
+        "endpoints; max depth is -lowest program Z; distances sum "
+        "segment lengths; feed time sums distance / programmed feed",
+    "setup.file":
+        "  file {file} | machine {machine} | file declares: {declared}",
+    "setup.stock":
+        "  stock {dims} mm (L x W x H) | material {material} | "
+        "thickness {thickness} mm ({source})",
+    "setup.wcs_units":
+        "  work offsets used: {wcs} | units {units} | origin {origin}",
+    "setup.wcs_none": "none stated in file",
+    "setup.travel":
+        "  travel extents (mm): X {x} | Y {y} | Z (program) {z}",
+    "setup.declared_time":
+        "  file-declared machining time: {seconds} s (header estimate)",
+    "setup.tools_header":
+        "  tools (diameter/type from file header, library fills "
+        "gaps; source stated per value):",
+    "setup.source_header": "file header",
+    "setup.source_library": "tool library",
+    "setup.material_declared": "{material} (declared)",
+    "setup.material_header": "{material} (file header)",
+    "setup.tool_none_lines": "no tool declared (line(s) {lines})",
+    "setup.tool_row":
+        "    {tool} {name} | {type} | dia {diameter} mm | "
+        "max depth {depth} mm (lowest Z {lowest_z}) | "
+        "feed {feed_dist} mm, rapid {rapid_dist} mm | "
+        "feed time ~{minutes} min (estimate){partial}",
+    "setup.tool_none": "no tool declared",
+    "setup.time_partial": " [partial: some feed moves unmeasurable]",
+    "setup.estimate_note":
+        "  note: feed time is distance / programmed feed only -- no "
+        "acceleration, tool-change, or rapid time (no rapid rate is "
+        "registered, so rapid time is unknown, not estimated)",
+    "modal.header": "Active modal codes:",
+    "modal.tool_change": "tool change to {tool} (line {line})",
+    "modal.end_of_file": "end of file, tool {tool} (line {line})",
+    "modal.spindle_on": "spindle on",
+    "modal.spindle_off": "spindle off",
+    "modal.laser_suffix": " (laser mode)",
+    "modal.wcs_header_frame": "header/plate frame (no G54 word)",
+    "modal.registered_default": "{value} (registered default)",
+    "modal.coolant_air": "air",
+    "modal.coolant_mist": "mist",
+    "modal.coolant_flood": "flood",
+    "modal.coolant_none": "none",
+    "modal.coolant_off": "off",
+    "modal.coolant_registered": "{value} (registered)",
+    "modal.spindle_off_retained": "spindle off (S{rpm} retained)",
+    "setup.tool_row_rapid":
+        "    {tool} {name} | {type} | dia {diameter} mm | "
+        "max depth {depth} mm (lowest Z {lowest_z}) | "
+        "feed {feed_dist} mm, rapid {rapid_dist} mm | "
+        "time ~{minutes} min (feed+rapid estimate){partial}",
+    "setup.estimate_note_rapid":
+        "  note: time is distance / programmed feed plus rapid "
+        "distance / registered rapid rate {rate} mm/min -- no "
+        "acceleration or tool-change time",
+    "report.footer_issues":
+        "Questions, wrong verdicts, or a check you wish existed? "
+        "See and file issues: {url}",
     # ---- run-log audit --------------------------------------------------
     "audit.description":
         "Audit a compiled Studio MDI run log against the machine "
@@ -761,7 +984,8 @@ _ZH = {
     "title.z_floor": "Z 地板（不捅穿）",
     "title.tool_data": "刀具数据与刀库核对",
     "title.modal": "单位、F 值扫描与主轴/进给上限",
-    "title.north": "坯料北缘与北墙",
+    "title.cutting": "下扎/斜插进给与切屑减薄",
+    "title.north": "坯料边缘与机壳墙",
     "title.gantry_fit": "声明障碍物与龙门剖面（3D）",
     "title.zone_overlap": "声明障碍物与机器禁区",
     "title.spindle_box": "主轴总成扫掠（3D 移动障碍）",
@@ -812,7 +1036,12 @@ _ZH = {
     "travel.unverified_frame":
         "首个移动前无实质机器文件头：坐标系未核实；盒结果按板架坐标处理（G53 行已换算）",
     "travel.unknown_radius":
-        "{count} 段移动的刀径未知，其刀盘伸出行程盒与否无法判定（半径未按零假设）",
+        "{count} 段移动（第 {lines} 行）的刀径未知，其刀盘伸出行程盒"
+        "与否无法判定（半径未按零假设）",
+    "travel.unknown_radius_bounded":
+        "{count} 段移动（第 {lines} 行）的刀径未知，但距行程盒最近边缘 "
+        "{clear} mm，大于刀库中最大刀具的半径（直径 {bound} mm，此为"
+        "明示上界），刀库中任何刀的刀盘都够不到边缘",
     # ---- setter zone --------------------------------------------------
     "setter.span": "本段刀尖距板面 {lo}..{hi} mm",
     "setter.column_hit":
@@ -822,8 +1051,8 @@ _ZH = {
         "{kind}移动使刀刃进入对刀仪避让区，此时{span}（禁区顶 {top} mm + 余量 {margin} mm）",
     "setter.no_height": "刀尖高度未知（未提供坯厚且无机器坐标 Z）；禁区检查跳过",
     "setter.unknown_radius":
-        "{count} 段低位移动的刀径未知；其刀刃半径按零计，刀盘边缘与对刀仪禁区"
-        "相交与否未核实",
+        "{count} 段低位移动（第 {lines} 行）的刀径未知；其刀刃半径按零计，"
+        "刀盘边缘与对刀仪禁区相交与否未核实",
     # ---- Z floor ------------------------------------------------------
     "zfloor.no_stock":
         "坯厚未知（无 --stock-thickness、无文件头、无刀库材料规格）；地板检查跳过",
@@ -998,15 +1227,25 @@ _ZH = {
         "1,000,000）：按可疑数据处理、非机器数据——请换"
         "真实值或删除",
     # ---- north overhang ----------------------------------------------
-    "north.no_blank": "未给出坯料摆放（--blank-north 或 --blank-polygon）；北悬出检查跳过",
+    "walls.no_blank": "未给出坯料摆放（--blank-north/east/south/west 或 --blank-polygon）；坯料与机壳墙检查跳过",
+    "walls.unregistered":
+        "未登记墙限：{sides}（桌面机一般四边都有墙；未登记的边是未知，不假设无墙）",
+    "walls.unknown":
+        "未判定（墙限未登记或坯料边缘未声明）：{sides}——未知，不假设无墙",
+    "walls.side.north": "北",
+    "walls.side.east": "东",
+    "walls.side.south": "南",
+    "walls.side.west": "西",
+    "walls.wall_fail":
+        "坯料{side}缘悬出 {over} mm（超出刀位极值）；{side}墙限值为 {limit} mm",
+    "walls.warn": "{side}悬出 {over} mm，距 {limit} mm 墙限不足 {band} mm",
+    "walls.info": "{side}悬出 {over} mm，墙限 {limit} mm",
     "north.no_motion": "文件中无运动；工件在台面上的位置未知",
     "north.wire_fail":
         "在电线带内（X >= {xmin}），坯料北缘悬出 {over} mm（北缘减最小刀位 Y "
         "{miny}）；限值为 {limit} mm（对刀仪电线是最先接触物）",
     "north.wall_fail":
         "坯料北缘悬出 {over} mm（北缘减最小刀位 Y {miny}）；北墙限值为 {limit} mm",
-    "north.warn": "北悬出 {over} mm，距 {limit} mm 限值不足 {band} mm",
-    "north.info": "北悬出 {over} mm，限值 {limit} mm（最小刀位 Y {miny}）",
     # ---- gantry fit ---------------------------------------------------
     "gantry.no_obstacles": "无声明障碍物（--obstacle / --obstacles-json）且无坯料摆放；龙门适配检查跳过",
     "gantry.no_profile": "登记册无龙门剖面数据；龙门适配检查跳过",
@@ -1079,7 +1318,7 @@ _ZH = {
         "T{num}：主轴盒与龙门剖面的适配未核实——只知刃长下界（第 3 层），"
         "盒高带无法确定；记录实测 stickout 即可定案",
     "spindle.unattributed":
-        "{count} 段运动没有刀号，其主轴盒扫掠无法判定",
+        "{count} 段运动（第 {lines} 行）没有刀号，其主轴盒扫掠无法判定",
     # ---- parser / library --------------------------------------------
     "lib.snapshot": "仓库快照 {name}（日期 {date}；已确认的现行基线）",
     "lib.live": "应用程序实时数据库，位于 {path}",
@@ -1096,11 +1335,15 @@ _ZH = {
         "单机插件目录（默认：NCCHECK_UNITS_DIR，否则出厂 config/units）",
     "cli.help.db": "刀具/材料库数据库（默认：自动发现）",
     "cli.help.stock": "坯厚，单位 mm（默认：文件头，其次刀库材料规格）",
+    "cli.help.material": "声明的材料名，用于切削参数检查（默认：文件头材料）",
+    "cli.help.chipload": "声明的名义切屑负荷 fz，单位 mm/齿，用于下扎/斜插系数检查（默认：未声明，判定跳过）",
+    "cli.help.flutes": "声明的刃数，用于斜插降额参考（默认：未声明）",
     "cli.help.skin": "允许的捅穿余量，单位 mm（默认：登记册值）",
     "cli.help.margin": "对刀仪禁区附加余量，单位 mm（默认：登记册值）",
     "cli.help.blank_north": "坯料北缘，板架坐标 Y",
     "cli.help.blank_east": "坯料东缘，板架坐标 X",
-    "cli.help.blank_west": "坯料西缘，板架坐标 X（默认 0）",
+    "cli.help.blank_south": "坯料南缘，板架坐标 Y",
+    "cli.help.blank_west": "坯料西缘，板架坐标 X",
     "cli.help.blank_polygon": "JSON 文件，坯料轮廓为板架坐标 [[x, y], ...]",
     "cli.help.min_tool_y": "本单最小刀心 Y（默认：从文件取）",
     "cli.help.obstacle": "声明的夹具/障碍物：板架足印加其板面以上顶高；可重复",
@@ -1155,6 +1398,170 @@ _ZH = {
     "plugin.binding_standalone":
         "声明机型 {declared} —— 未找到公共机型插件；独立加载（无继承层）",
     "plugin.binding_model_only": "仅机型插件 {model}（无单机层）",
+    # ---- setup sheet + modal readout (expert layer) -------------------
+    # ---- cutting-parameter coefficients -------------------------------
+    "cutting.skip_project":
+        "工程文件：下扎/斜插与切屑减薄系数检查需要编程模态流；已跳过",
+    "cutting.plunge_skip":
+        "{count} 次下扎入料：未声明 chipload，下扎进给系数判定跳过"
+        "（声明 --chipload mm/齿后启用；参考下扎进给 = chipload x "
+        "转速，线速度取开槽的 50-70%）",
+    "cutting.plunge_coeff":
+        "刀具 {tool}：下扎进给 F{feed} 是系数参考 F{reference} 的 "
+        "{ratio} 倍（声明 chipload x 转速；第三方参考带，线速度"
+        "建议取开槽的 50-70%）——检查下扎预设",
+    "cutting.ramp_warn":
+        "刀具 {tool}：{angle} 度斜插进给 F{feed}，高于降额参考 "
+        "F{allowed}（按斜插角度取正常进给的 {factor}%；第三方参考"
+        "带；超过 5 度线速度建议减半）——检查斜插进给",
+    "cutting.ramp_skip":
+        "{count} 次斜插入料：文件内无正常进给参考且未声明 "
+        "chipload/刃数；斜插降额判定跳过",
+    "cutting.chip_warn":
+        "刀具 {tool}：步距 {ae} mm / 刀径 {diameter} mm（啮合 "
+        "{pct}%）使实际切屑厚度只有名义 fz 的约 {effective}%——"
+        "摩擦/发热风险；补偿为进给 x{factor}（几何切屑减薄因子，"
+        "须在进给与主轴上限内）",
+    "cutting.chip_info":
+        "刀具 {tool}：步距 {ae} mm / 刀径 {diameter} mm（啮合 "
+        "{pct}%）；实际切屑厚度约为名义 fz 的 {effective}%，补偿"
+        "因子 x{factor}（几何式；声明 --material 后给风险判定）",
+    "cutting.chip_full":
+        "刀具 {tool}：推断步距 {ae} mm >= 刀径 {diameter} mm"
+        "（满啮合）；不做切屑减薄判定",
+    "cutting.chip_unknown":
+        "刀具 {tool}：径向啮合无法推断（无可识别的平行走刀）；"
+        "切屑减薄判定跳过，不猜测",
+    "cutting.chip_no_diameter":
+        "刀具 {tool}：未声明刀径；切屑减薄判定跳过",
+    "cutting.not_applicable":
+        "无下扎、斜插或 XY 切削移动；切削参数系数检查不适用",
+
+    "cli.help.datapack":
+        "私用数据包 JSON：你自己的材料常数与降额系数"
+        "（默认：登记册配置旁的 datapack.private.json，存在时"
+        "自动加载；'none' 关闭）",
+    "cli.help.color":
+        "颜色输出：auto（仅终端，尊重 NO_COLOR）、always 或 never",
+    "cli.line_datapack": "  数据包       : {value}",
+    "cutting.pack_used":
+        "数据包材料 '{material}' 已匹配（{tier} 参考带）："
+        "chipload 查表、fz sanity 带、截面预算与功率估算"
+        "按你的数据包值判定，WARN 封顶",
+    "cutting.pack_no_material":
+        "声明材料 '{material}' 在数据包中无条目；数据包驱动"
+        "判定跳过，不近似替代",
+    "cutting.plunge_coeff_pack":
+        "刀具 {tool}：下扎进给 F{feed} 是数据包参考 "
+        "F{reference} 的 {ratio} 倍（数据包 '{material}' "
+        "chipload x 转速；{tier} 参考带，线速度建议取开槽的 "
+        "50-70%）——检查下扎预设",
+    "cutting.fz_band":
+        "刀具 {tool}：编程 fz 约 {fz} um/齿，是数据包 "
+        "'{material}' 参考 {reference} um/齿的 {ratio} 倍"
+        "（{tier} 参考带；超出 0.5-2 倍 sanity 带——过高"
+        "易过载，过低摩擦发热）——检查进给预设",
+    "cutting.fz_band_capped":
+        "刀具 {tool}：编程 fz 约 {fz} um/齿，远低于数据包 "
+        "'{material}' 参考 {reference} um/齿，但该参考对应"
+        "进给 F{ref_feed}，超过机器进给上限 F{cap}——参考带"
+        "在此机上不可达，不发低 fz 警告",
+    "cutting.fz_skip_flutes":
+        "刀具 {tool}：fz sanity 带跳过——未声明刃数"
+        "（声明 --flutes 后启用）",
+    "cutting.stickout_warn":
+        "刀具 {tool}：伸出 {stickout} mm 是刀径 {diameter} mm "
+        "的 {ratio} 倍——长伸出易挠曲；保 chipload、先降 "
+        "DOC 再考虑降进给（数据包参考阈值）",
+    "cutting.section_warn":
+        "刀具 {tool}：切削截面 深度 {ap} mm x 啮合 {ae} mm "
+        "= {section} mm2，是数据包理想截面 {ideal} mm2 的 "
+        "{ratio} 倍——截面超预算以扭矩偿还；保 chipload、"
+        "降 DOC",
+    "cutting.power_warn":
+        "刀具 {tool}：估算切削功率 {power} W 超过声明主轴"
+        "功率 {limit} W（功率 = kc x MRR = {kc} J/mm3 x "
+        "{mrr} mm3/min / 60；'{material}'，{tier} 参考带）"
+        "——降深度、啮合或进给",
+    "cutting.power_info":
+        "刀具 {tool}：估算切削功率 {power} W / 声明 {limit} W"
+        "（功率 = kc x MRR = {kc} J/mm3 x {mrr} mm3/min / 60；"
+        "'{material}'，{tier} 参考带；啮合由步距推断）",
+    "cutting.power_skip":
+        "刀具 {tool}：功率估算跳过——径向啮合无法推断，"
+        "MRR 未知；不猜测",
+    # ---- conclusion-first report --------------------------------------
+    "report.conclusion_header": "结论：",
+    "report.verdict_counts":
+        "  判定 {verdict} —— {fail} 项 FAIL、{warn} 项 WARN、"
+        "{skip} 项未检查、{pass_} 项未发现问题（共 {total} 个检查面）",
+    "report.ok_areas": "  未发现问题：{areas}",
+    "report.risk_areas": "  需复核的风险：{areas}",
+    "report.unknown_areas": "  未检查 / 未知：{areas}",
+    "report.none": "无",
+    "report.not_guarantee":
+        "  判定干净只表示已运行的检查未发现问题——不保证这活可以"
+        "安全开切。",
+    "report.detail_header": "详细说明：",
+    "report.expert_header": "专家数据：",
+    "setup.method_note":
+        "  验算方法：行程范围取刀心线段端点 min/max；最大深度取"
+        " -最低程序 Z；距离为线段长度求和；进给时间为距离 / 编程"
+        "进给求和",
+    "setup.header": "加工单：",
+    "setup.file": "  文件 {file} | 机器 {machine} | 文件声明：{declared}",
+    "setup.stock":
+        "  坯料 {dims} mm（长 x 宽 x 高）| 材料 {material} | "
+        "坯厚 {thickness} mm（{source}）",
+    "setup.wcs_units":
+        "  用到的工件坐标系：{wcs} | 单位 {units} | 原点 {origin}",
+    "setup.wcs_none": "文件未声明",
+    "setup.travel":
+        "  行程范围（mm）：X {x} | Y {y} | Z（程序）{z}",
+    "setup.declared_time":
+        "  文件声明的加工时间：{seconds} 秒（文件头估计）",
+    "setup.tools_header":
+        "  刀具（直径/类型取自文件头，缺失时由刀库补；逐值标来源）：",
+    "setup.source_header": "文件头",
+    "setup.source_library": "刀库",
+    "setup.material_declared": "{material}（命令行声明）",
+    "setup.material_header": "{material}（文件头）",
+    "setup.tool_none_lines": "未声明刀具（第 {lines} 行）",
+    "setup.tool_row":
+        "    {tool} {name} | {type} | 直径 {diameter} mm | "
+        "最大深度 {depth} mm（最低 Z {lowest_z}）| "
+        "进给 {feed_dist} mm、快移 {rapid_dist} mm | "
+        "进给时间约 {minutes} 分钟（估计）{partial}",
+    "setup.tool_none": "未声明刀具",
+    "setup.time_partial": "［部分：有进给移动无法计量］",
+    "setup.estimate_note":
+        "  注：进给时间只是距离 / 编程进给——不含加减速、换刀与快移"
+        "时间（未登记快移速率，快移时间记未知、不估算）",
+    "modal.header": "当前模态码：",
+    "modal.tool_change": "换刀到 {tool}（第 {line} 行）",
+    "modal.end_of_file": "文件末尾，刀具 {tool}（第 {line} 行）",
+    "modal.spindle_on": "主轴开",
+    "modal.spindle_off": "主轴关",
+    "modal.laser_suffix": "（激光模式）",
+    "modal.wcs_header_frame": "文件头/板架坐标系（无 G54 字）",
+    "modal.registered_default": "{value}（登记默认）",
+    "modal.coolant_air": "风冷",
+    "modal.coolant_mist": "雾冷",
+    "modal.coolant_flood": "液冷",
+    "modal.coolant_none": "无冷却",
+    "modal.coolant_off": "关",
+    "modal.coolant_registered": "{value}（机器登记）",
+    "modal.spindle_off_retained": "主轴关（S{rpm} 保留）",
+    "setup.tool_row_rapid":
+        "    {tool} {name} | {type} | 直径 {diameter} mm | "
+        "最大深度 {depth} mm（最低 Z {lowest_z}）| "
+        "进给 {feed_dist} mm、快移 {rapid_dist} mm | "
+        "时间约 {minutes} 分钟（进给+快移估计）{partial}",
+    "setup.estimate_note_rapid":
+        "  注：时间为距离 / 编程进给加快移距离 / 登记快移速率 "
+        "{rate} mm/min——不含加减速与换刀时间",
+    "report.footer_issues":
+        "有疑问、判定不对，或想要某个还没有的检查？查看与提 issue：{url}",
     "audit.description":
         "按机器登记册审计 Studio MDI 运行日志汇编（TL0 序列、G54 声明、PRB 读数、报警事件）。",
     "audit.help.file": "要审计的运行日志文件（汇编 Markdown）",
