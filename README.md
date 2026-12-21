@@ -29,13 +29,12 @@ machine; nccheck checks against the machine you registered.
 
 **许可 / Licence**：PolyForm Noncommercial 1.0.0（全文见仓库根目录
 `LICENSE`）。个人与非商业使用免费；**商业使用须事先取得作者的书面
-许可**。商用授权联系：`<author contact — to be filled in by the
-author>`。
+许可**。商用授权联系：appcarecentral@gmail.com。
 Licensed under the PolyForm Noncommercial License 1.0.0 (see
 `LICENSE` in the repository root). Personal and other
 noncommercial use is free; **commercial use requires the
 author's prior written permission**. Commercial licensing
-contact: `<author contact — to be filled in by the author>`.
+contact: appcarecentral@gmail.com.
 
 ## 文档 / Documentation
 
