@@ -82,9 +82,9 @@ Yes. `--lang zh`, or the environment variable `NCCHECK_LANG=zh` (precedence: `--
 
 ## 商业使用怎么算？/ What about commercial use?
 
-本项目以 PolyForm Noncommercial 1.0.0 发布：个人与非商业使用免费；**商业使用须事先取得作者的书面许可**。联系方式见仓库根目录 `LICENSE` 与 README 的许可一节。
+本项目以 PolyForm Noncommercial 1.0.0 发布：个人与非商业使用免费；**商业使用须事先取得作者的书面许可**。商用授权联系：appcarecentral@gmail.com。
 
-The project is published under the PolyForm Noncommercial License 1.0.0: personal and other noncommercial use is free; **commercial use requires the author's prior written permission**. See `LICENSE` in the repository root and the licence section of the README for the contact route.
+The project is published under the PolyForm Noncommercial License 1.0.0: personal and other noncommercial use is free; **commercial use requires the author's prior written permission**. Commercial licensing contact: appcarecentral@gmail.com.
 
 ## 报告和我在机器上看到的不一致，怎么办？/ The report disagrees with my machine — what do I do?
 
