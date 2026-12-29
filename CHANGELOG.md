@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## v0.7.0 — 2026-12-28
+
+- **探针速度守卫**：裸 `G38.2` 不受控制器钳制——超过内置快速探针速率（默认 F300）强 WARN 并明说无钳制，XY 侧向探测超过慢速速率（默认 F90）WARN，Z 向在两速率之间不报。 速率在配置 `defaults` 声明（`probe_feed_warn`/`probe_feed_slow_warn`），未声明回退 90/300 并在文案注明来源。
+- **同刀 M6 与带 Z 的 G10**：文件内可证的同刀 `M6` 按方言声明判定（`dialect.same_tool_m6`：`skip` 静默跳过不重新测长 WARN、未声明明说未知），首个 M6 记 INFO 依赖提示。 带 Z 的 `G10` 在声明 `dialect.g10_z_resets_tl0` 时 WARN 其同时重置刀长（TL0）参考。
+- **倍率建模（静态面）**：`M220`/`M223` 在 `dialect.override_codes` 声明时按模态倍率建模——有效转速/进给超上限 WARN（指令×钳制后倍率，三数齐报），低倍率覆盖切削移动 WARN 摩擦风险，结束未复位 INFO；未声明机器仍按未建模/背离码报。
+- **模态残留与单位归一**：程序结束仍在 G91 WARN 并点名最后设置行；绝对移动锚定前的增量运动位置未知、几何不按假 (0, 0) 判定；G20 英寸文件模态 FAIL 保留，但坐标/F/I/J/R 按 ×25.4 归一 mm 继续判定（行级模态、不依赖词序）。
+- **TL0 参考 epoch（审计）**：运行日志记录到的参考重置（带 Z 的 G10／材料零点设置）把 TL0 读数分段——漂移哨兵只在同一 epoch 内比较，锚点只换算自身 epoch 的读数、跨重置换算明说不可用并提示重锚；日志未记录重置时明说连续性是假设未经证明。 证据 JSON 条目带 `epoch`。
+
+- **Probe feed guard**: a raw `G38.2` is not clamped by the controller -- above the fast internal probe rate (default F300) it earns a strong WARN naming the missing clamp, XY side probing above the slow rate (default F90) warns, and Z-only probing between the rates stays unflagged. Rates declare in config `defaults` (`probe_feed_warn` / `probe_feed_slow_warn`); undeclared rates fall back to 90/300 with the source stated in the finding.
+- **Same-tool M6 and G10-with-Z**: a provably same-tool `M6` judges by dialect declaration (`dialect.same_tool_m6`: `skip` = silently skipped with no re-measurement, WARN; undeclared reads unknown), and the first M6 is an INFO dependency note. A `G10` carrying Z WARNs that it also re-bases the tool-length (TL0) reference when `dialect.g10_z_resets_tl0` is declared.
+- **Override modelling (static side)**: `M220`/`M223` model as modal overrides when `dialect.override_codes` is declared -- effective speed/feed over the cap WARNs (commanded x clamped override, all three numbers), a low override over cutting moves WARNs for rubbing, and an override left set at program end is INFO; undeclared machines keep the unmodeled/divergent warning.
+- **Residual modal state and unit normalisation**: a program ending still in G91 WARNs naming the line G91 was last set; incremental motion before any absolute anchor has unknown position and geometry is never judged against a fake (0, 0); a G20 inch file keeps its modal FAIL while coordinates/F/I/J/R normalise to mm (x25.4, line-level, word-order independent) so later verdicts describe the real toolpath.
+- **TL0 reference epochs (audit)**: reference resets recorded in the run log (G10-with-Z / material-zero setting) segment TL0 readings -- the drift sentinel compares only within an epoch, and an anchor converts only its own epoch's readings, with a cross-reset conversion loudly unavailable and a re-anchor prompt; a log recording no reset states that continuity is assumed, not proven. Evidence JSON entries carry `epoch`.
+
 ## v0.6.0 — 2026-12-20
 
 - **四边墙检查与专家数据补全**：坯料与机壳墙检查扩到东/南/西边（`--blank-south` 新增，摆放四边齐全才逐边判定）；墙限按边登记在机器配置 `walls` 段，未登记的边明示未知、检查面记 SKIP，绝不假设无墙（桌面机一般四边都有墙）。 结论句的判定词与各项计数上色（FAIL 红、WARN 黄、未检查灰青、未发现问题绿，判定词加粗），注记/验算方法/页脚灰色降低醒目度；报告末尾引导查看与提 issue。 当前模态码：文件头/板架坐标系、登记默认平面与登记冷却（如风冷）标明出处显示，主轴关时保留的 S 值明说；其余未设置状态仍记未知。 机器可登记快移速率，加工单时间估计含快移，未登记仍记未知。

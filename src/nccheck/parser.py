@@ -163,6 +163,21 @@ class Segment:
     # the program starts is unknown, so that start point is an artefact
     # of the parser, not a programmed position.
     start_known: bool = True
+    # False when the segment's absolute position is unknown: an
+    # incremental (G91) move before any absolute move anchored the
+    # head. Its coordinates accumulate from a fake (0, 0) seed, so
+    # geometry checks must not judge them; relative facts (feed,
+    # Z deltas) still hold.
+    position_known: bool = True
+    # True when the move's line carried an X or Y word (side
+    # probing detection when the start point is unknown and the
+    # XY delta cannot be read off the segment).
+    has_xy: bool = False
+    # Feed/spindle override percent in effect for this segment,
+    # as set by M220/M223 earlier in the file; None when the file
+    # never set one (machine state, not assumed to be 100%).
+    feed_override: float | None = None
+    spindle_override: float | None = None
 
     def _endpoint_height(self, zp, zh, stock_thickness):
         if zh is not None:
@@ -491,6 +506,27 @@ class Program:
     # Explicit frame assertion for synthesised programs (project-file
     # adapter): None keeps the header-based behaviour.
     frame_override: bool | None = None
+    # Line where G91 was last set when the program ends (M2/M30
+    # or EOF) still in incremental mode; None when G90 is in
+    # effect at the end. Residual G91 is a hazard for whatever
+    # runs next if modal state persists across programs.
+    ends_in_g91_line: int | None = None
+    # First line that moved incrementally (G91) before any
+    # absolute XY move anchored the head: positions before the
+    # anchor are unknown, never seeded at a fake (0, 0).
+    unanchored_g91_line: int | None = None
+    # Same-tool M6 facts: dicts {line, tool, provable}. Provable
+    # means an earlier M6 in this file already selected the same
+    # tool; the first M6 of a file may or may not match whatever
+    # is loaded (machine state), so it is not provable.
+    same_tool_m6: list[dict] = field(default_factory=list)
+    # Lines carrying G10 with a Z word (tool-length reference
+    # reset on dialects that declare it; see registry dialect).
+    g10_z_lines: list[int] = field(default_factory=list)
+    # Override percents in effect at end of file, as set by
+    # M220/M223 in the file; None when never set.
+    end_feed_override: float | None = None
+    end_spindle_override: float | None = None
 
     @property
     def frame_verified(self) -> bool:
@@ -509,6 +545,8 @@ class Program:
         xs: list[float] = []
         ys: list[float] = []
         for s in self.segments:
+            if not s.position_known:
+                continue
             if s.start_known:
                 xs.append(s.x0)
                 ys.append(s.y0)
@@ -732,8 +770,21 @@ def parse_program(text: str, g54_offset: tuple[float, float],
     # (its programmed endpoint is still checked).
     position_unknown = False
     home_pending = False
+    # Unit scale to mm (G20 inch = 25.4, G21 = 1). Line-level
+    # modal state: a G20/G21 anywhere on a line applies to that
+    # whole line, whatever the word order.
+    unit_scale = 1.0
+    # True once an absolute XY move has anchored the head in
+    # plate coordinates. Incremental motion before that has no
+    # known absolute position.
+    anchored = False
+    last_g91_line: int | None = None
+    feed_override: float | None = None
+    spindle_override: float | None = None
+    saw_m6 = False
 
-    def emit(line_no, kind, nx, ny, nz, nzh):
+    def emit(line_no, kind, nx, ny, nz, nzh, has_xy=False,
+             position_known=True):
         nonlocal px, py, pz, pzh, position_unknown
         if position_unknown:
             # Start point is an artefact: collapse it onto the
@@ -745,14 +796,19 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 z0=nz, z1=nz, zh0=nzh, zh1=nzh,
                 tool=tool, spindle_rpm=rpm, feed=feed,
                 spindle_on=spindle_on, laser_mode=laser_mode_state,
-                start_known=False))
+                start_known=False, position_known=position_known,
+                has_xy=has_xy, feed_override=feed_override,
+                spindle_override=spindle_override))
             position_unknown = False
         elif (nx, ny, nz, nzh) != (px, py, pz, pzh):
             prog.segments.append(Segment(
                 line=line_no, kind=kind, x0=px, y0=py, x1=nx, y1=ny,
                 z0=pz, z1=nz, zh0=pzh, zh1=nzh,
                 tool=tool, spindle_rpm=rpm, feed=feed,
-                spindle_on=spindle_on, laser_mode=laser_mode_state))
+                spindle_on=spindle_on, laser_mode=laser_mode_state,
+                position_known=position_known, has_xy=has_xy,
+                feed_override=feed_override,
+                spindle_override=spindle_override))
         px, py, pz, pzh = nx, ny, nz, nzh
 
     def snapshot(kind: str, line_no: int) -> None:
@@ -832,6 +888,19 @@ def parse_program(text: str, g54_offset: tuple[float, float],
 
         gvals = words.get("G", [])
         mvals = words.get("M", [])
+        # Unit mode is line-level modal state: a G20/G21 anywhere
+        # on the line applies to the whole line (coordinates and
+        # F alike), never depending on word position. The last
+        # unit code on the line wins. Geometry and feed words are
+        # normalised to mm from here on; the modal G20 FAIL is
+        # judged separately and stays.
+        for g in gvals:
+            if g == 20.0:
+                unit_scale = 25.4
+            elif g == 21.0:
+                unit_scale = 1.0
+        if 10.0 in gvals and "Z" in words:
+            prog.g10_z_lines.append(line_no)
         # Code coverage: classify every G/M code on the line.
         # Message lines (M117/M118) carry free text whose letter
         # pairs are not codes, so they are exempt. Unmodeled
@@ -869,7 +938,7 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                     if (lvals and lvals[-1] in (2.0, 20.0)
                             and pvals and 1 <= pvals[-1] <= 6):
                         prog.wcs_declared_origins[int(pvals[-1]) + 53] = {
-                            axis: (words[axis][-1]
+                            axis: (words[axis][-1] * unit_scale
                                    if axis in words else None)
                             for axis in ("X", "Y", "Z")}
             for mv in mvals:
@@ -925,9 +994,16 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                     or rpm > prog.max_spindle[0]):
                 prog.max_spindle = (rpm, line_no)
         if "F" in words:
-            feed = words["F"][-1]
+            feed = words["F"][-1] * unit_scale
             if prog.max_feed is None or feed > prog.max_feed[0]:
                 prog.max_feed = (feed, line_no)
+        # Override state (M220 feed / M223 spindle, S = percent).
+        # Recorded for every dialect; judged only where the
+        # registry declares these semantics.
+        if "S" in words and 220.0 in mvals:
+            feed_override = words["S"][-1]
+        if "S" in words and 223.0 in mvals:
+            spindle_override = words["S"][-1]
         if "T" in words:
             pending_tool = int(words["T"][-1])
             prog.saw_tool_declaration = True
@@ -944,6 +1020,15 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                  "tool": pending_tool, "spindle_on": spindle_on,
                  "laser_mode": laser_mode_state})
             if pending_tool is not None:
+                if not saw_m6:
+                    prog.same_tool_m6.append(
+                        {"line": line_no, "tool": pending_tool,
+                         "provable": False})
+                elif pending_tool == tool:
+                    prog.same_tool_m6.append(
+                        {"line": line_no, "tool": pending_tool,
+                         "provable": True})
+                saw_m6 = True
                 tool = pending_tool
                 if tool not in prog.tools_used:
                     prog.tools_used.append(tool)
@@ -976,6 +1061,7 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 absolute = True
             elif g == 91.0:
                 absolute = False
+                last_g91_line = line_no
             elif g == 21.0:
                 prog.saw_g21 = True
                 units = "mm"
@@ -991,6 +1077,9 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 saw_motion_word = True
         if is_probe:
             saw_motion_word = True
+        if (2.0 in mvals or 30.0 in mvals) and not absolute \
+                and prog.ends_in_g91_line is None:
+            prog.ends_in_g91_line = last_g91_line or line_no
         if 28.0 in gvals or 30.0 in gvals:
             # Return home: the machine moves to a home position
             # the checker does not model. Any XYZ words on the
@@ -1001,6 +1090,7 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 home_pending = True
             else:
                 position_unknown = True
+                anchored = False
         if 6.0 in mvals:
             # Snapshot after this line's modal words are applied,
             # so the readout shows the state the new tool starts
@@ -1013,12 +1103,31 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 and prog.first_move_without_motion_word is None):
             prog.first_move_without_motion_word = line_no
 
+        # Anchor bookkeeping: an absolute XY move anchors the
+        # head; incremental motion before that accumulates from
+        # a fake seed and its absolute position is unknown.
+        has_xy = "X" in words or "Y" in words
+        was_anchored = anchored
+        if absolute and has_xy:
+            anchored = True
+            if not was_anchored and prog.segments:
+                # The start point is the fake seed, not a real
+                # position: only the programmed arrival is judged.
+                position_unknown = True
+        position_known = anchored
+        if not absolute and not anchored:
+            if prog.unanchored_g91_line is None:
+                prog.unanchored_g91_line = line_no
+            position_known = False
+
         # Target plate-frame X/Y. Incremental deltas are frame-independent;
         # absolute G53 words arrive in machine coordinates and convert.
+        # Coordinate words are normalised to mm by the line's unit
+        # scale (G20 inch x25.4) before any geometry judgement.
         def target_xy(current: float, word: str):
             if word not in words:
                 return current
-            v = words[word][-1]
+            v = words[word][-1] * unit_scale
             if not absolute:
                 return current + v
             if machine_frame:
@@ -1030,7 +1139,7 @@ def parse_program(text: str, g54_offset: tuple[float, float],
         # Z handled specially: track program Z and plate height separately.
         nz, nzh = pz, pzh
         if "Z" in words:
-            v = words["Z"][-1]
+            v = words["Z"][-1] * unit_scale
             if machine_frame:
                 nzh = v - plate_top_machine_z if absolute else (
                     pzh + v if pzh is not None else None)
@@ -1042,19 +1151,23 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 nzh = pzh + v if pzh is not None else None
 
         if is_probe:
-            emit(line_no, "probe", nx, ny, nz, nzh)
+            emit(line_no, "probe", nx, ny, nz, nzh,
+                 has_xy=has_xy, position_known=position_known)
         elif 28.0 in gvals or 30.0 in gvals:
             # The G28/G30 intermediate point is traversed at rapid
             # rate whatever the modal motion mode says; recording
             # it as a feed (or arc) segment would feed plunge and
             # spindle-off judgements a cutting move that never
             # happens.
-            emit(line_no, "rapid", nx, ny, nz, nzh)
+            emit(line_no, "rapid", nx, ny, nz, nzh,
+                 has_xy=has_xy, position_known=position_known)
         elif motion_mode in (2, 3):
             cw = motion_mode == 2
             if "I" in words or "J" in words:
-                cx = px + (words["I"][-1] if "I" in words else 0.0)
-                cy = py + (words["J"][-1] if "J" in words else 0.0)
+                cx = px + (words["I"][-1] * unit_scale
+                           if "I" in words else 0.0)
+                cy = py + (words["J"][-1] * unit_scale
+                           if "J" in words else 0.0)
                 r_start = math.hypot(px - cx, py - cy)
                 r_end = math.hypot(nx - cx, ny - cy)
                 if r_start <= 0:
@@ -1071,11 +1184,11 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                 # signed radius so the bulge is swept like any
                 # other arc instead of going unchecked.
                 centre = _arc_centre_from_radius(
-                    px, py, nx, ny, words["R"][-1], cw)
+                    px, py, nx, ny, words["R"][-1] * unit_scale, cw)
                 if centre is None:
                     prog.arc_facts.append(
                         {"kind": "r_impossible", "line": line_no,
-                         "radius": words["R"][-1]})
+                         "radius": words["R"][-1] * unit_scale})
                     pts = [(nx, ny)]
                 else:
                     prog.arc_facts.append(
@@ -1101,19 +1214,28 @@ def parse_program(text: str, g54_offset: tuple[float, float],
                     z0=sz, z1=az, zh0=szh, zh1=azh, tool=tool,
                     spindle_rpm=rpm, feed=feed, spindle_on=spindle_on,
                     laser_mode=laser_mode_state,
-                    start_known=not (i == 0 and position_unknown)))
+                    start_known=not (i == 0 and position_unknown),
+                    position_known=position_known, has_xy=has_xy,
+                    feed_override=feed_override,
+                    spindle_override=spindle_override))
                 sx, sy, sz, szh = ax_, ay_, az, azh
             position_unknown = False
             px, py, pz, pzh = nx, ny, nz, nzh
         else:
             emit(line_no, "rapid" if motion_mode == 0 else "feed",
-                 nx, ny, nz, nzh)
+                 nx, ny, nz, nzh,
+                 has_xy=has_xy, position_known=position_known)
         if home_pending:
             home_pending = False
             position_unknown = True
+            anchored = False
 
     prog.end_spindle_on = spindle_on
     prog.end_laser_mode = laser_mode_state
+    prog.end_feed_override = feed_override
+    prog.end_spindle_override = spindle_override
+    if not absolute and prog.ends_in_g91_line is None:
+        prog.ends_in_g91_line = last_g91_line or last_line
     snapshot("end_of_file", last_line)
     if prog.segments:
         prog.segments[0].start_known = False
