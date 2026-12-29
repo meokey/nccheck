@@ -67,10 +67,29 @@ class Tl0Reading:
     date: str | None
     session: str | None
     line: int
+    # TL0 reference epoch: number of reference-reset events
+    # (G10 carrying Z / material-zero setting) recorded before
+    # this reading. Readings in different epochs live on
+    # different scales and must never be pooled.
+    epoch: int = 0
 
     def when(self) -> str:
         parts = [p for p in (self.date, self.session) if p]
         return " ".join(parts) if parts else t("audit.when_unknown")
+
+
+@dataclass
+class ResetEvent:
+    """A TL0 reference reset recorded in the log: a G10 carrying
+    a Z word, or a material-zero / work-offset-zeroing event
+    known to emit one. Either re-bases the tool-length
+    reference, so TL0 values after it are not comparable with
+    values before it."""
+
+    date: str | None
+    session: str | None
+    line: int
+    text: str
 
 
 @dataclass
@@ -102,6 +121,7 @@ class RunLog:
     g54: list[G54Reading] = field(default_factory=list)
     prb: list[PrbReading] = field(default_factory=list)
     alarms: list[AlarmEvent] = field(default_factory=list)
+    resets: list[ResetEvent] = field(default_factory=list)
 
 
 @dataclass
@@ -119,6 +139,7 @@ class StickoutEntry:
     date: str | None
     session: str | None
     stickout_mm: float
+    epoch: int = 0
 
     def when(self) -> str:
         parts = [p for p in (self.date, self.session) if p]
@@ -153,6 +174,17 @@ _PRB_RAW_RE = re.compile(
     r"\[PRB:\s*(" + _NUM + r")\s*,\s*(" + _NUM + r")"
     r"(?:\s*,\s*(" + _NUM + r"))?\s*:\s*\d+\s*\]")
 _PRB_BRACKET_RE = re.compile(r"PRB\s*\[([^\]]+)\]")
+# TL0 reference-reset shapes recognised in a compiled log: a
+# code-like G10 carrying a Z value, or an explicit material-zero
+# / work-offset-zeroing statement. Prose merely discussing the
+# behaviour (no Z value, no setting verb) is not an event.
+_G10_Z_RE = re.compile(r"\bG10\b[^|\n]*\bZ\s*-?\d")
+_ZEROING_RE = re.compile(
+    r"(material[- ]zero|work[- ]offset zero|材料零点|工件零点)"
+    r"[^|\n]*(set|setting|zeroing|设置|设定|归零|清零)"
+    r"|(set|setting|zeroing|设置|设定|归零|清零)"
+    r"[^|\n]*(material[- ]zero|work[- ]offset zero|材料零点|工件零点)",
+    re.IGNORECASE)
 
 
 def _merge_tl0(readings: list[Tl0Reading], new: Tl0Reading) -> None:
@@ -223,6 +255,10 @@ def parse_runlog(text: str) -> RunLog:
             if reading is not None:
                 _merge_tl0(log.tl0, reading)
             continue
+        if _G10_Z_RE.search(line) or _ZEROING_RE.search(line):
+            log.resets.append(ResetEvent(
+                date=cur_date, session=cur_session, line=lineno,
+                text=line.strip().lstrip("- ").strip()[:160]))
         for m in _TL0_PROSE_RE.finditer(line):
             _merge_tl0(log.tl0, Tl0Reading(
                 tool=int(m.group(1)), value=float(m.group(2)),
@@ -279,6 +315,22 @@ def parse_runlog(text: str) -> RunLog:
                 log.alarms.append(AlarmEvent(
                     session=cur_session, text=snippet[:160],
                     line=lineno))
+    # Epoch segmentation: a reading's epoch is the number of
+    # reference resets recorded before it. Dated records order
+    # by date first (the appendix table repeats older readings
+    # at the end of the file, so line order alone would put
+    # them in the last epoch); same-date or undated records
+    # order by line.
+    def _reset_before(reset: ResetEvent, reading: Tl0Reading) -> bool:
+        if reset.date and reading.date \
+                and reset.date != reading.date:
+            return reset.date < reading.date
+        return reset.line < reading.line
+
+    for reading in log.tl0:
+        reading.epoch = sum(
+            1 for reset in log.resets
+            if _reset_before(reset, reading))
     return log
 
 
@@ -290,26 +342,45 @@ def audit_runlog(log: RunLog, reg: Registry) -> AuditReport:
     report = AuditReport(log=log)
     add = report.findings.append
 
-    # (a) Same-tool TL0 drift across sessions.
+    # (a) Same-tool TL0 drift across sessions, per reference
+    # epoch: a step change exactly at a reset boundary is a
+    # reference reset, not tool drift, and pooling across the
+    # boundary would either false-alarm or mask real drift.
     by_tool: dict[int, list[Tl0Reading]] = {}
     for r in log.tl0:
         by_tool.setdefault(r.tool, []).append(r)
+    for reset in log.resets:
+        add(AuditFinding(
+            "INFO", "tl0-reference-reset",
+            t("audit.reference_reset",
+              when=reset.date or t("audit.when_unknown"),
+              text=reset.text),
+            line=reset.line))
+    if log.tl0 and not log.resets:
+        # No reset is recorded; whether one intervened outside
+        # the log is unknown, and continuity is an assumption
+        # the report states rather than hides.
+        report.notes.append(t("audit.epoch_unknown"))
     for tool in sorted(by_tool):
-        readings = by_tool[tool]
-        contexts = {(r.date, r.session) for r in readings}
-        if len(contexts) < 2:
-            continue
-        lo = min(readings, key=lambda r: r.value)
-        hi = max(readings, key=lambda r: r.value)
-        drift = hi.value - lo.value
-        if drift > reg.audit_tl0_drift_mm:
-            add(AuditFinding(
-                "WARN", "tl0-drift",
-                t("audit.drift", tool=tool, delta=fmt(drift),
-                  v1=fmt(lo.value), w1=lo.when(),
-                  v2=fmt(hi.value), w2=hi.when(),
-                  threshold=fmt(reg.audit_tl0_drift_mm)),
-                line=hi.line))
+        epochs: dict[int, list[Tl0Reading]] = {}
+        for r in by_tool[tool]:
+            epochs.setdefault(r.epoch, []).append(r)
+        for epoch in sorted(epochs):
+            readings = epochs[epoch]
+            contexts = {(r.date, r.session) for r in readings}
+            if len(contexts) < 2:
+                continue
+            lo = min(readings, key=lambda r: r.value)
+            hi = max(readings, key=lambda r: r.value)
+            drift = hi.value - lo.value
+            if drift > reg.audit_tl0_drift_mm:
+                add(AuditFinding(
+                    "WARN", "tl0-drift",
+                    t("audit.drift", tool=tool, delta=fmt(drift),
+                      v1=fmt(lo.value), w1=lo.when(),
+                      v2=fmt(hi.value), w2=hi.when(),
+                      threshold=fmt(reg.audit_tl0_drift_mm)),
+                    line=hi.line))
 
     # (b) G54 statements vs the registry (registry G54 in machine
     # frame is the negation of the plate-minus-machine offset).
@@ -373,11 +444,47 @@ def audit_runlog(log: RunLog, reg: Registry) -> AuditReport:
         for tool in sorted(by_tool):
             latest = max(by_tool[tool],
                          key=lambda r: (r.date or "", r.line))
+            chosen = anchor.for_date(latest.date)
+            # Anchor validity window: an anchor only converts
+            # readings from its own epoch. A reset recorded
+            # after the anchor's valid_from and before the
+            # reading makes the offset stale -- report the
+            # conversion unavailable (loud, naming the reset)
+            # instead of applying it. An undated anchor with
+            # resets in the log cannot be placed in an epoch at
+            # all, so it likewise does not convert. A reset on
+            # the anchor's own valid_from date is ambiguous
+            # (order within the day unknown): stated, converted.
+            stale = None
+            ambiguous = False
+            for reset in log.resets:
+                if reset.date and latest.date \
+                        and reset.date > latest.date:
+                    continue
+                if chosen.valid_from is None:
+                    stale = reset
+                    break
+                if reset.date and reset.date > chosen.valid_from:
+                    stale = reset
+                    break
+                if reset.date == chosen.valid_from:
+                    ambiguous = True
+            if stale is not None:
+                add(AuditFinding(
+                    "WARN", "tl0-anchor-stale",
+                    t("audit.anchor_stale", tool=tool,
+                      when=stale.date
+                      or t("audit.when_unknown")),
+                    line=latest.line))
+                continue
+            if ambiguous:
+                report.notes.append(
+                    t("audit.anchor_epoch_ambiguous", tool=tool))
             entries.append(StickoutEntry(
                 tool=tool, tl0=latest.value, date=latest.date,
                 session=latest.session,
-                stickout_mm=latest.value
-                + anchor.for_date(latest.date).offset))
+                stickout_mm=latest.value + chosen.offset,
+                epoch=latest.epoch))
         report.stickout = entries
     else:
         report.notes.append(t("audit.anchor_absent"))
@@ -398,6 +505,7 @@ def stickout_evidence(report: AuditReport, reg: Registry) -> dict:
         "entries": [
             {"tool_number": e.tool, "tl0": e.tl0,
              "stickout_mm": e.stickout_mm, "date": e.date,
-             "session": e.session, "source": "runlog-derived"}
+             "session": e.session, "epoch": e.epoch,
+             "source": "runlog-derived"}
             for e in report.stickout or []],
     }

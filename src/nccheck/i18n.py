@@ -98,6 +98,10 @@ _EN = {
     "tools.all_verified": "all tools verified against the library",
     # ---- travel box ---------------------------------------------------
     "travel.no_motion": "no motion in file",
+    "travel.no_known_position":
+        "no move has a known absolute position (unanchored "
+        "incremental motion only); travel-box geometry was not "
+        "judged against a fake origin",
     "travel.outside":
         "tool centre ({x}, {y}) outside reachable box X[{xmin}, {xmax}] "
         "Y[{ymin}, {ymax}]",
@@ -199,9 +203,77 @@ _EN = {
         "carries no second plunge feed to judge modal-F "
         "contamination against",
     "modal.probe_feed":
-        "{count} probe move(s) at up to F{feed}, above the probe "
-        "feed ceiling F{cap}; a probe arriving this fast can "
-        "overshoot or break the stylus",
+        "{count} raw probe move(s) (G38.2) at up to F{feed}, above "
+        "the fast internal probe rate F{cap}: the controller does "
+        "not clamp probe speed on raw probing moves, so the probe "
+        "arrives at the programmed feed and the trigger overshoot "
+        "is borne by the stylus{source}",
+    "modal.probe_feed_xy":
+        "{count} XY (side) probe move(s) at up to F{feed}, above "
+        "the slow internal probe rate F{cap}: side probing loads "
+        "the stylus laterally on trigger, and raw G38.2 speed is "
+        "not clamped by the controller{source}",
+    "modal.probe_rates_fallback":
+        " (probe rates are the checker fallback 90/300 mm/min; "
+        "the config declares no internal probe rates)",
+    "modal.override_spindle":
+        "spindle override lifts effective speed over the cap: "
+        "commanded {rpm} rpm x {pct}% = {eff} rpm, above the "
+        "{cap} rpm cap",
+    "modal.override_feed":
+        "feed override lifts effective feed over the cap: "
+        "commanded F{feed} x {pct}% = F{eff}, above the "
+        "{cap} mm/min cap",
+    "modal.override_low":
+        "feed override at {pct}% (at or below the {threshold}% "
+        "rubbing threshold) over {count} cutting move(s): chip "
+        "load collapses while the cutter keeps turning in "
+        "material",
+    "modal.override_left":
+        "program ends with override(s) still set ({overrides}); "
+        "they persist into whatever runs next",
+    "modal.ends_in_g91":
+        "program ends still in incremental mode (G91, last set "
+        "on this line) with no G90 restoring absolute mode: "
+        "residual G91 is a hazard for the next job or MDI move "
+        "if modal state persists across programs",
+    "modal.unanchored_g91":
+        "incremental (G91) motion before any absolute move "
+        "anchored the head: the start position is unknown, so "
+        "geometry depending on the absolute start is not judged "
+        "against a fake (0, 0) until an absolute move anchors it",
+    "modal.same_tool_m6":
+        "M6 re-selects tool {tool}, already active: on this "
+        "controller family a same-tool M6 is skipped silently "
+        "with no tool-length re-measurement, so if the bit was "
+        "re-seated or swapped by hand its length must be "
+        "re-measured explicitly before cutting",
+    "modal.same_tool_m6_unknown":
+        "M6 re-selects tool {tool}, already active: whether "
+        "this machine skips a same-tool M6 without "
+        "re-measurement is not declared in the config "
+        "(dialect.same_tool_m6), so tool-length state after "
+        "this line is unknown, not refreshed",
+    "modal.first_m6":
+        "first M6 selects tool {tool}: if that tool is already "
+        "loaded, this controller family skips the change "
+        "silently with no re-measurement (depends on machine "
+        "state the file cannot see)",
+    "modal.first_m6_unknown":
+        "first M6 selects tool {tool}: whether a same-tool M6 "
+        "is skipped without re-measurement on this machine is "
+        "not declared in the config (dialect.same_tool_m6)",
+    "modal.g10_z_tl0":
+        "{count} G10 line(s) carrying Z: on this dialect any "
+        "G10 with Z also re-bases the tool-length (TL0) "
+        "reference, so TL0 comparisons against earlier sessions "
+        "are invalid after this line",
+    "modal.g10_z_tl0_unknown":
+        "{count} G10 line(s) carrying Z: whether G10-with-Z "
+        "re-bases the tool-length (TL0) reference on this "
+        "machine is not declared in the config "
+        "(dialect.g10_z_resets_tl0), so post-job TL0 "
+        "comparisons may be invalid",
     "modal.feedscan_skip_project":
         "project-file input: segments carry operation parameters, "
         "not programmed F words; plunge/probe feed scan skipped",
@@ -853,6 +925,26 @@ _EN = {
         "no tl0_anchor recorded in the registry: TL0 values are "
         "consistency-only until a one-tool anchor (tool number, its "
         "TL0, its physically measured stickout) is recorded",
+    "audit.reference_reset":
+        "TL0 reference reset recorded ({when}): {text} -- TL0 "
+        "readings after this event live on a different scale "
+        "and are not pooled with earlier readings",
+    "audit.epoch_unknown":
+        "no TL0 reference reset (G10 with Z / material-zero "
+        "setting) is recorded in this log; whether one "
+        "intervened outside the log is unknown, so TL0 "
+        "continuity across sessions is assumed, not proven",
+    "audit.anchor_stale":
+        "T{tool}: stickout conversion unavailable -- a TL0 "
+        "reference reset ({when}) intervenes between the "
+        "anchor and the latest reading, so the anchor offset "
+        "no longer applies; record a fresh one-tool anchor "
+        "measurement in the current epoch",
+    "audit.anchor_epoch_ambiguous":
+        "T{tool}: a TL0 reference reset is recorded on the "
+        "anchor's valid_from date; order within the day is "
+        "unknown, so the conversion assumes the anchor was "
+        "measured after the reset",
     "audit.anchor_header":
         "stickout conversion (anchor T{tool}: TL0 {tl0} mm = stickout "
         "{stickout} mm; offset K = {k} mm):",
@@ -1030,6 +1122,9 @@ _ZH = {
     "tools.all_verified": "全部刀具已与刀库核对无误",
     # ---- travel box ---------------------------------------------------
     "travel.no_motion": "文件中无运动",
+    "travel.no_known_position":
+        "没有任何移动具有已知绝对位置（只有无锚增量运动）；"
+        "行程盒几何未按假原点判定",
     "travel.outside": "刀心（{x}, {y}）超出可达盒 X[{xmin}, {xmax}] Y[{ymin}, {ymax}]",
     "travel.disc_overhang":
         "刀盘（r={r}）伸出刀心行程盒；齐平加工时属正常，但请确认外伸区域无障碍",
@@ -1101,8 +1196,56 @@ _ZH = {
         "刀 {tool}：下刀进给全程一致为 F{feed}；文件内无第二种"
         "下刀进给可作模态 F 污染的对照基准",
     "modal.probe_feed":
-        "{count} 段探针移动速度高达 F{feed}，超过探针进给上限 "
-        "F{cap}；探针以此速度到达可能过冲或撞断测针",
+        "{count} 段裸探针移动（G38.2）速度高达 F{feed}，超过"
+        "内置快速探针速率 F{cap}：控制器对裸探针移动不钳制"
+        "探针速度，探针按编程进给到达、触发过冲由测针承受{source}",
+    "modal.probe_feed_xy":
+        "{count} 段 XY（侧向）探针移动速度高达 F{feed}，超过"
+        "内置慢速探针速率 F{cap}：侧向探测触发时测针承受横向"
+        "载荷，且裸 G38.2 速度不受控制器钳制{source}",
+    "modal.probe_rates_fallback":
+        "（探针速率为检查器回退值 90/300 mm/min；配置未声明"
+        "内置探针速率）",
+    "modal.override_spindle":
+        "主轴倍率使有效转速超上限：指令 {rpm} rpm × {pct}% = "
+        "{eff} rpm，超过 {cap} rpm 上限",
+    "modal.override_feed":
+        "进给倍率使有效进给超上限：指令 F{feed} × {pct}% = "
+        "F{eff}，超过 {cap} mm/min 上限",
+    "modal.override_low":
+        "进给倍率 {pct}%（不高于 {threshold}% 摩擦阈值）覆盖 "
+        "{count} 段切削移动：切屑载荷塌陷而刀仍在材料中转动",
+    "modal.override_left":
+        "程序结束时倍率仍未复位（{overrides}）；会带入后续运行",
+    "modal.ends_in_g91":
+        "程序结束时仍在增量模式（G91，本行最后设置）且无 G90 "
+        "恢复绝对模式：若模态状态跨程序保留，残留 G91 对下一"
+        "作业或 MDI 移动是隐患",
+    "modal.unanchored_g91":
+        "在任何绝对移动锚定机头之前就出现增量（G91）运动："
+        "起始位置未知，依赖绝对起点的几何在绝对移动锚定前"
+        "不按假 (0, 0) 判定",
+    "modal.same_tool_m6":
+        "M6 重新选择已在用的刀 {tool}：在此控制器家族上同刀 "
+        "M6 被静默跳过、不重新测刀长；若刀是手工重装或更换的，"
+        "切削前必须显式重新测长",
+    "modal.same_tool_m6_unknown":
+        "M6 重新选择已在用的刀 {tool}：此机器是否跳过同刀 M6 "
+        "而不重新测长未在配置声明（dialect.same_tool_m6），"
+        "此行之后刀长状态未知、不是已刷新",
+    "modal.first_m6":
+        "首个 M6 选择刀 {tool}：若该刀已装载，此控制器家族会"
+        "静默跳过换刀且不重新测长（取决于文件看不见的机器状态）",
+    "modal.first_m6_unknown":
+        "首个 M6 选择刀 {tool}：此机器是否跳过同刀 M6 而不重新"
+        "测长未在配置声明（dialect.same_tool_m6）",
+    "modal.g10_z_tl0":
+        "{count} 行带 Z 的 G10：在此方言上任何带 Z 的 G10 同时"
+        "重置刀长（TL0）参考，此行之后与更早场次的 TL0 比较无效",
+    "modal.g10_z_tl0_unknown":
+        "{count} 行带 Z 的 G10：此机器上带 Z 的 G10 是否重置"
+        "刀长（TL0）参考未在配置声明（dialect.g10_z_resets_tl0），"
+        "作业后 TL0 比较可能无效",
     "modal.feedscan_skip_project":
         "工程文件输入：段流携带工序参数而非编程 F 字；"
         "下刀/探针 F 扫描跳过",
@@ -1592,6 +1735,19 @@ _ZH = {
     "audit.anchor_absent":
         "登记册未记录 tl0_anchor：TL0 目前只能作一致性核对；录入一次单刀"
         "锚点（刀号、其 TL0、其实测 stickout）后才可换算 stickout",
+    "audit.reference_reset":
+        "记录到 TL0 参考重置（{when}）：{text}——此事件之后的 "
+        "TL0 读数在另一标尺上，不与更早读数合并",
+    "audit.epoch_unknown":
+        "本日志未记录 TL0 参考重置（带 Z 的 G10／材料零点设置）；"
+        "日志之外是否发生过未知，跨场次 TL0 连续性是假设、未经证明",
+    "audit.anchor_stale":
+        "T{tool}：stickout 换算不可用——锚点与最新读数之间有 "
+        "TL0 参考重置（{when}），锚点偏移已不适用；请在当前 "
+        "epoch 重新录入一次单刀锚点实测",
+    "audit.anchor_epoch_ambiguous":
+        "T{tool}：TL0 参考重置记录在锚点 valid_from 当日；日内"
+        "顺序未知，换算假设锚点在重置之后测得",
     "audit.anchor_header":
         "stickout 换算（锚点 T{tool}：TL0 {tl0} mm = stickout "
         "{stickout} mm；偏移 K = {k} mm）：",

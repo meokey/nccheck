@@ -418,6 +418,8 @@ def _low_portion(s: Segment, stock_thickness, limit: float):
     height varies linearly along a move, so the low portion is a
     sub-segment. For the first move of a file the start point is a
     parser artefact: only the (known) end point is evaluated."""
+    if not s.position_known:
+        return None
     eh = _endpoint_heights(s, stock_thickness)
     if eh is None:
         return None
@@ -462,7 +464,13 @@ def check_travel_box(prog: Program, reg: Registry,
     outside: list[Finding] = []
     overhang: list[Finding] = []
     unknown_segs: list[tuple[int, float]] = []  # (line, clearance)
+    judged = 0
     for s in prog.segments:
+        if not s.position_known:
+            # Unanchored incremental motion: coordinates are a
+            # fake-seed artefact, never judged against the box.
+            continue
+        judged += 1
         points = [(s.x1, s.y1)]
         if s.start_known:
             points.insert(0, (s.x0, s.y0))
@@ -494,6 +502,10 @@ def check_travel_box(prog: Program, reg: Registry,
                             "WARN", t("travel.disc_overhang",
                                       r=f"{r:.2f}"), s.line))
                         break
+    if judged == 0:
+        res.status = "SKIP"
+        res.add("INFO", t("travel.no_known_position"))
+        return res
     if not prog.frame_verified:
         res.add("WARN", t("travel.unverified_frame"))
     if unknown_segs:
@@ -825,19 +837,51 @@ def _check_plunge_scan(prog: Program, reg: Registry,
 
 def _check_probe_scan(prog: Program, reg: Registry,
                       res: CheckResult) -> None:
-    """Probe moves at abnormally high feed (relative/policy check).
-    A probe that arrives at cutting-feed speed can overshoot or
-    break the stylus; the ceiling is checker policy in config."""
-    bad = [s for s in prog.segments
-           if s.kind == "probe" and not s.laser_mode
-           and s.feed is not None
-           and s.feed > reg.probe_feed_warn + EPS]
-    if bad:
-        worst = max(bad, key=lambda s: s.feed)
+    """Raw probing moves at abnormally high feed.
+
+    The built-in probing routines approach at fixed internal
+    rates (slow, then fast), but a raw G38.2 written into a
+    program is not clamped to those rates: the controller runs
+    whatever F the line carries, and the deceleration overshoot
+    after trigger is borne by the stylus -- worst in XY (side)
+    probing, where the load is lateral. So: any probe move
+    above the fast rate earns a strong WARN naming the missing
+    clamp, and an XY probe above the slow rate warns at the
+    lower ceiling. Z-only probing between the rates stays
+    unflagged. Rates are config policy (defaults); undeclared
+    rates fall back to 90/300 and the message says so."""
+    probes = [s for s in prog.segments
+              if s.kind == "probe" and not s.laser_mode
+              and s.feed is not None]
+    source = "" if reg.probe_rates_declared \
+        else t("modal.probe_rates_fallback")
+    fast = [s for s in probes
+            if s.feed > reg.probe_feed_warn + EPS]
+    if fast:
+        worst = max(fast, key=lambda s: s.feed)
         res.add("WARN", t("modal.probe_feed",
                           feed=f"{worst.feed:.0f}",
                           cap=f"{reg.probe_feed_warn:.0f}",
-                          count=len(bad)), worst.line)
+                          count=len(fast), source=source),
+                worst.line)
+
+    def _is_xy(s) -> bool:
+        if not s.has_xy:
+            return False
+        if not s.start_known or not s.position_known:
+            return True
+        return abs(s.x1 - s.x0) > EPS or abs(s.y1 - s.y0) > EPS
+
+    side = [s for s in probes if _is_xy(s)
+            and reg.probe_feed_slow_warn + EPS < s.feed
+            <= reg.probe_feed_warn + EPS]
+    if side:
+        worst = max(side, key=lambda s: s.feed)
+        res.add("WARN", t("modal.probe_feed_xy",
+                          feed=f"{worst.feed:.0f}",
+                          cap=f"{reg.probe_feed_slow_warn:.0f}",
+                          count=len(side), source=source),
+                worst.line)
 
 
 # Ramp feed derating by ramp angle (degrees -> fraction of the
@@ -1577,6 +1621,13 @@ def _check_divergent_codes(prog: Program, reg: Registry,
     plain unmodeled, exactly as before.
     """
     if (reg.identity.brand or "").lower() != "makera":
+        # Override codes modelled through a registry dialect
+        # declaration are handled even off the observed brand;
+        # the clamp ranges themselves stay an observed-dialect
+        # judgement and are not asserted elsewhere.
+        if reg.override_codes is True:
+            return {f["code"] for f in prog.divergent_facts
+                    if f["value"] in _DIVERGENT_OVERRIDE}
         return set()
     handled: set[str] = set()
     noop: dict[str, dict] = {}
@@ -1743,6 +1794,139 @@ def _check_wcs_inventory(prog: Program, reg: Registry,
     return inventory
 
 
+def _applied_override(code: float, pct: float) -> float:
+    """Override percent the machine actually applies: values
+    outside the dialect's range are silently clamped (the clamp
+    itself warns through the divergent-code check)."""
+    lo, hi = _DIVERGENT_OVERRIDE[code]
+    return min(max(pct, lo), hi)
+
+
+def _check_overrides(prog: Program, reg: Registry,
+                     res: CheckResult) -> None:
+    """Feed/spindle overrides (M220/M223) against the modal caps.
+
+    Commanded S/F alone do not bound execution once an override
+    applies: a file exactly at the spindle cap overspeeds under
+    a >100% spindle override, and effective feed can exceed the
+    feed cap (or collapse into rubbing under a low override).
+    Judged only where the registry declares M220/M223 override
+    semantics; undeclared machines keep the loud unmodeled /
+    divergent warning and no effective-value verdict is faked."""
+    if reg.override_codes is not True:
+        return
+    # Effective spindle: worst segment rpm x applied override.
+    worst = None  # (effective, commanded, pct, line)
+    for s in prog.segments:
+        if s.laser_mode or not s.spindle_on \
+                or s.spindle_rpm is None \
+                or s.spindle_override is None:
+            continue
+        pct = _applied_override(223.0, s.spindle_override)
+        if pct <= 100.0:
+            continue
+        eff = s.spindle_rpm * pct / 100.0
+        if worst is None or eff > worst[0]:
+            worst = (eff, s.spindle_rpm, pct, s.line)
+    if worst is not None:
+        eff, cmd, pct, line = worst
+        cap = reg.spindle_rpm_published or reg.spindle_rpm_max
+        if cap is not None and eff > cap + EPS:
+            res.add("WARN", t("modal.override_spindle",
+                              rpm=f"{cmd:.0f}", pct=f"{pct:.0f}",
+                              eff=f"{eff:.0f}", cap=f"{cap:.0f}"),
+                    line)
+    # Effective feed on feed/probe moves.
+    worst = None
+    for s in prog.segments:
+        if s.laser_mode or s.kind not in ("feed", "probe") \
+                or s.feed is None or s.feed_override is None:
+            continue
+        pct = _applied_override(220.0, s.feed_override)
+        if pct <= 100.0:
+            continue
+        eff = s.feed * pct / 100.0
+        if worst is None or eff > worst[0]:
+            worst = (eff, s.feed, pct, s.line)
+    if worst is not None:
+        eff, cmd, pct, line = worst
+        cap = reg.feed_firmware_clamp or reg.feed_max_published \
+            or reg.feed_max
+        if cap is not None and eff > cap + EPS:
+            res.add("WARN", t("modal.override_feed",
+                              feed=f"{cmd:.0f}", pct=f"{pct:.0f}",
+                              eff=f"{eff:.0f}", cap=f"{cap:.0f}"),
+                    line)
+    # Low feed override sustained over cutting moves: rubbing.
+    low = [s for s in prog.segments
+           if not s.laser_mode and s.kind == "feed"
+           and s.feed_override is not None
+           and _applied_override(220.0, s.feed_override)
+           <= reg.override_low_warn_pct + EPS
+           and s.z1 is not None and s.z1 < -EPS]
+    if low:
+        worst_low = min(
+            low, key=lambda s: _applied_override(
+                220.0, s.feed_override))
+        res.add("WARN", t(
+            "modal.override_low",
+            pct=f"{_applied_override(220.0, worst_low.feed_override):.0f}",
+            threshold=f"{reg.override_low_warn_pct:.0f}",
+            count=len(low)), worst_low.line)
+    # Override left non-100% at program end persists onwards.
+    left = []
+    if prog.end_feed_override is not None:
+        pct = _applied_override(220.0, prog.end_feed_override)
+        if pct != 100.0:
+            left.append(f"M220 {pct:.0f}%")
+    if prog.end_spindle_override is not None:
+        pct = _applied_override(223.0, prog.end_spindle_override)
+        if pct != 100.0:
+            left.append(f"M223 {pct:.0f}%")
+    if left:
+        res.add("INFO", t("modal.override_left",
+                          overrides=", ".join(left)))
+
+
+def _check_modal_state_facts(prog: Program, reg: Registry,
+                             res: CheckResult) -> None:
+    """Residual modal state and dialect state traps: a program
+    ending in G91, unanchored incremental motion, same-tool M6,
+    and G10-with-Z tool-length reference resets. Dialect
+    behaviours judge only as declared in the registry; an
+    undeclared behaviour reads unknown, never assumed."""
+    if prog.ends_in_g91_line is not None:
+        res.add("WARN", t("modal.ends_in_g91"),
+                prog.ends_in_g91_line)
+    if prog.unanchored_g91_line is not None:
+        res.add("WARN", t("modal.unanchored_g91"),
+                prog.unanchored_g91_line)
+    for fact in prog.same_tool_m6:
+        if reg.same_tool_m6 == "remeasure":
+            continue
+        if fact["provable"]:
+            key = "modal.same_tool_m6" \
+                if reg.same_tool_m6 == "skip" \
+                else "modal.same_tool_m6_unknown"
+            res.add("WARN", t(key, tool=fact["tool"]),
+                    fact["line"])
+        else:
+            key = "modal.first_m6" \
+                if reg.same_tool_m6 == "skip" \
+                else "modal.first_m6_unknown"
+            res.add("INFO", t(key, tool=fact["tool"]),
+                    fact["line"])
+    if prog.g10_z_lines:
+        if reg.g10_z_resets_tl0 is True:
+            res.add("WARN", t("modal.g10_z_tl0",
+                              count=len(prog.g10_z_lines)),
+                    prog.g10_z_lines[0])
+        elif reg.g10_z_resets_tl0 is None:
+            res.add("INFO", t("modal.g10_z_tl0_unknown",
+                              count=len(prog.g10_z_lines)),
+                    prog.g10_z_lines[0])
+
+
 def check_modal(prog: Program, reg: Registry,
                 opts: Options | None = None) -> CheckResult:
     res = CheckResult("modal", t("title.modal"))
@@ -1779,6 +1963,8 @@ def check_modal(prog: Program, reg: Registry,
         plunges, new_material = _material_scan(prog)
         _check_plunge_scan(prog, reg, res, plunges)
         _check_probe_scan(prog, reg, res)
+        _check_overrides(prog, reg, res)
+        _check_modal_state_facts(prog, reg, res)
         _check_spindle_state(prog, reg, opts, res, new_material)
     # Config sanity: sentinel-magnitude placeholder values in
     # the registry config warn on every report until replaced
@@ -1812,6 +1998,20 @@ def check_modal(prog: Program, reg: Registry,
         if prog.coordinate_uncertain_from is not None:
             data["coordinate_uncertain_from"] = \
                 prog.coordinate_uncertain_from
+        if prog.ends_in_g91_line is not None:
+            data["ends_in_g91_line"] = prog.ends_in_g91_line
+        if prog.unanchored_g91_line is not None:
+            data["unanchored_g91_line"] = \
+                prog.unanchored_g91_line
+        if prog.same_tool_m6:
+            data["same_tool_m6"] = prog.same_tool_m6
+        if prog.g10_z_lines:
+            data["g10_z_lines"] = prog.g10_z_lines
+        if prog.end_feed_override is not None \
+                or prog.end_spindle_override is not None:
+            data["end_overrides"] = {
+                "feed_pct": prog.end_feed_override,
+                "spindle_pct": prog.end_spindle_override}
     if data:
         res.data = data
     # Findings in file line order (unlined summaries last), so the

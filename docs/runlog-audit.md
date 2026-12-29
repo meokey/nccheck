@@ -37,6 +37,8 @@ Dating rule: inline dates inside prose are **not trusted** (they usually cite an
 | `g54-mismatch` | FAIL | 日志 G54 与登记册不符 → 登记册可能已过期 / logged G54 disagrees with the registry → the registry may be stale |
 | `prb-outside-box` | FAIL | PRB 折算板架后出可达盒 → 盒或 G54 被证伪 / a converted PRB lands outside the box → the box or the G54 is falsified |
 | `alarm-event` | INFO | 报警事件列出 → 标定数据 / alarm events listed → calibration data |
+| `tl0-reference-reset` | INFO | 记录到 TL0 参考重置（带 Z 的 G10／材料零点设置）→ 其后读数换标尺、不与此前合并 / a TL0 reference reset is recorded; later readings live on a different scale and are not pooled with earlier ones |
+| `tl0-anchor-stale` | WARN | 锚点与最新读数之间有参考重置 → 换算不可用，须在当前 epoch 重锚 / a reset intervenes between anchor and latest reading; conversion unavailable, re-anchor in the current epoch |
 
 （逐条模板见 [checks.md](checks.md#审计结论--audit-findings)。）
 
@@ -106,6 +108,7 @@ nccheck audit runlog.md --tl0-out stickout-evidence.json
 - **一次量测，全库生效**：锚定一支刀，日志里所有刀的 TL0 都获得绝对伸出长；以后每跑一单、日志新增一条 TL0，就多一支刀的实测伸出长进账。
 - **没有锚就没有换算**：未录 `tl0_anchor` 时，TL0 只作一致性核对（漂移哨兵照常工作），报告明说；`--tl0-out` 在无锚时明确不写文件，而不是写一个空证据。
 - **证据的效力范围**：TL0 反映的是那次装夹。 套环重装过，旧 TL0 即过期—— 证据条目带日期/场次，新鲜度靠日期管。 本版审计证据**不**接入主检查器的伸出长三层取数（接入与否另行决定）；它先作为独立证据存在。
+- **参考 epoch（v0.7.0 起）**：带 Z 的 `G10`（向导设材料零即发出此类指令）会重置刀长参考，重置前后的 TL0 在不同标尺上。 日志里记录到的重置事件（代码式 `G10 … Z<值>` 或材料零点/工件零点设置语句）把读数分段为 epoch：漂移哨兵只在同一 epoch 内比较（恰在重置边界的阶跃报为参考重置、不是刀漂移）；锚点只换算其自身 epoch 的读数，锚点与最新读数之间有重置时换算明说不可用并提示重锚，绝不套用过期偏移。 日志未记录任何重置时，报告明说日志之外是否发生过未知、连续性是假设未经证明。
 
 TL0 differences are exact, but absolute stickout (tip → collet lower edge) is short by one machine-wide constant K:
 
@@ -120,3 +123,4 @@ Key points:
 - **One measurement anchors the whole library**: anchor one tool and every logged TL0 gains an absolute stickout; each future run log adds another tool's measured stickout for free.
 - **No anchor, no conversion**: without a recorded `tl0_anchor`, TL0 stays consistency-only (the drift sentinel still works) and the report says so; `--tl0-out` with no anchor writes nothing, rather than an empty evidence file.
 - **Scope of the evidence**: a TL0 reflects that mounting. Re-seat a collar and the old TL0 is stale — entries carry dates/sessions and freshness is judged by them. This version does **not** wire the evidence into the main checker's stickout tiers (that integration is a separate decision); it stands as independent evidence first.
+- **Reference epochs (v0.7.0)**: a `G10` carrying Z (the setup wizard's material-zero emits exactly that) re-bases the tool-length reference, so TL0 values before and after live on different scales. Reset events recorded in the log (a code-like `G10 … Z<value>`, or a material-zero / work-offset-zeroing statement) segment readings into epochs: the drift sentinel compares only within an epoch (a step at the boundary is reported as a reference reset, not tool drift), and an anchor converts only readings from its own epoch -- a reset between anchor and latest reading makes the conversion loudly unavailable with a re-anchor prompt, never a stale offset applied. When the log records no reset, the report states that whether one intervened outside the log is unknown and continuity is assumed, not proven.

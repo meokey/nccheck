@@ -312,6 +312,30 @@ class Registry:
     plunge_feed_ratio: float = 2.0
     plunge_feed_warn: float | None = None
     probe_feed_warn: float = 300.0
+    # Slow probe-approach ceiling for XY (side) probing, where
+    # the stylus takes the trigger load laterally: the built-in
+    # probing routines approach slowly (default 90 mm/min) and
+    # fast (probe_feed_warn, default 300), but a raw G38.2 in a
+    # program is not clamped to either rate. probe_rates_declared
+    # records whether the config stated these rates itself; when
+    # it did not, findings name the fallback as such.
+    probe_feed_slow_warn: float = 90.0
+    probe_rates_declared: bool = False
+    # Feed override at or below this percent, sustained over
+    # cutting moves, warns for rubbing (chip load collapses
+    # while the cutter keeps turning in material).
+    override_low_warn_pct: float = 50.0
+    # Dialect declarations ("dialect" section): machine-family
+    # behaviours the checker must not assume for an undeclared
+    # machine. same_tool_m6: 'skip' (a same-tool M6 is silently
+    # skipped, no re-measurement), 'remeasure', or None (unknown,
+    # stated loudly). override_codes: True when M220/M223 are
+    # feed/spindle override percents on this dialect.
+    # g10_z_resets_tl0: True when any G10 carrying Z re-bases the
+    # tool-length reference. None = undeclared = unknown.
+    same_tool_m6: str | None = None
+    override_codes: bool | None = None
+    g10_z_resets_tl0: bool | None = None
     # Severity of the no-tool-declaration finding ("defaults" key
     # no_tool_declaration_severity: "warn" default, or "info" to
     # downgrade). A file with no T/M6 anywhere may legitimately
@@ -554,6 +578,28 @@ class Registry:
                     f"air/mist/flood/none, got {coolant!r}")
             return plane, coolant
 
+        def _dialect():
+            raw = data.get("dialect", {})
+            if not isinstance(raw, dict):
+                raise ValueError(
+                    "dialect section must be a JSON object")
+            same_tool = _clean_text(raw.get("same_tool_m6"))
+            if same_tool is not None and same_tool not in (
+                    "skip", "remeasure"):
+                raise ValueError(
+                    "dialect.same_tool_m6 must be 'skip' or "
+                    f"'remeasure', got {same_tool!r}; omit it "
+                    "when the behaviour is unknown")
+            out = {"same_tool_m6": same_tool}
+            for key in ("override_codes", "g10_z_resets_tl0"):
+                value = raw.get(key)
+                if value is not None and not isinstance(value, bool):
+                    raise ValueError(
+                        f"dialect.{key} must be true or false, "
+                        f"got {value!r}; omit it when unknown")
+                out[key] = value
+            return out
+
         gp = data.get("gantry_profile", {})
         sb = data.get("spindle_box", {})
         gs = data.get("gantry_station", {})
@@ -609,6 +655,19 @@ class Registry:
             probe_feed_warn=num(
                 "defaults.probe_feed_warn",
                 d.get("probe_feed_warn", 300.0), minimum=0.0),
+            probe_feed_slow_warn=num(
+                "defaults.probe_feed_slow_warn",
+                d.get("probe_feed_slow_warn", 90.0), minimum=0.0),
+            probe_rates_declared=(
+                "probe_feed_warn" in d
+                or "probe_feed_slow_warn" in d),
+            override_low_warn_pct=num(
+                "defaults.override_low_warn_pct",
+                d.get("override_low_warn_pct", 50.0),
+                minimum=0.0, exclusive=True),
+            same_tool_m6=_dialect()["same_tool_m6"],
+            override_codes=_dialect()["override_codes"],
+            g10_z_resets_tl0=_dialect()["g10_z_resets_tl0"],
             no_tool_declaration_severity=(
                 "INFO" if str(d.get(
                     "no_tool_declaration_severity", "warn")

@@ -1,4 +1,4 @@
 """nccheck: pre-flight checker for CNC programs against a measured
 machine envelope."""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
