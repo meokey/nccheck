@@ -12,6 +12,7 @@ nccheck is a pre-flight checker for NC programs from Makera Studio: it verifies 
 
 ## 参考 / Reference
 
+- [覆盖范围 / Coverage](coverage.md) — 每个 G/M 码 modeled / known-skip / unknown-WARN 三态、每机型 unknown 数据、PASS 的含义边界。
 - [检查与结论参考 / Checks & findings reference](checks.md) — 每项检查查什么、何时触发、严重度、怎么办。
 - [私用数据包 / Private data pack](datapack.md) — 你自己的材料常数与降额系数：模板、逐字段说明、判定一览。
 - [配置 / Configuration](configuration.md) — 插件式机器数据：哪个文件说了算、继承规则、字段表。

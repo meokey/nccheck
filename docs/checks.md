@@ -1,6 +1,6 @@
 # 检查与结论参考 / Checks & findings reference
 
-每项检查一个条目，固定模板：**查什么 / 何时触发 / 严重度 / 怎么办**。检查 ID 是稳定标识（报告、JSON 与本文档共用），不随语言变。
+每项检查一个条目，固定模板：**查什么 / 何时触发 / 严重度 / 怎么办**。检查 ID 是稳定标识（报告、JSON 与本文档共用），不随语言变。每个 G/M 码的覆盖状态（modeled / known-skip / unknown-WARN）与每机型 unknown 数据见[覆盖范围](coverage.md)。
 
 **严重度哲学 / Severity philosophy**
 
@@ -13,7 +13,7 @@
 
 目录 / Contents: [machine-identity](#machine-identity) · [travel-box](#travel-box) · [setter-zone](#setter-zone) · [z-floor](#z-floor) · [tool-data](#tool-data) · [modal](#modal) · [north-overhang](#north-overhang) · [gantry-fit](#gantry-fit) · [zone-overlap](#zone-overlap) · [spindle-box](#spindle-box) · [project-data](#project-data) · [stock-bounds](#stock-bounds) · [tool-consistency](#tool-consistency) · [审计结论](#审计结论--audit-findings) · [伸出长出处层级](#伸出长出处层级--stickout-source-tiers)
 
-One entry per check, in a fixed template: **What it catches / When it fires / Severity / What to do**. Check IDs are stable identifiers shared by reports, JSON output and this document; they never change with locale.
+One entry per check, in a fixed template: **What it catches / When it fires / Severity / What to do**. Check IDs are stable identifiers shared by reports, JSON output and this document; they never change with locale. Per-code coverage states (modeled / known-skip / unknown-WARN) and per-machine unknown data are on the [coverage page](coverage.md).
 
 - **FAIL** = blade or spindle box inside forbidden geometry (the accident class), or a hard identity/data contradiction. Any FAIL → verdict FAIL, exit code 1.
 - **WARN** = estimate-grade data (the verdict would flip inside a tolerance band), partial coverage, or a discrepancy a human must judge. WARNs never affect the exit code and are never hidden.
