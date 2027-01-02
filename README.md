@@ -41,6 +41,7 @@ contact: appcarecentral@gmail.com.
 | 文档 / Document | 内容 / What it covers |
 |---|---|
 | [使用指南 docs/guide.md](docs/guide.md) | 任务式 walkthrough：第一次检查、逐行读报告、.mks 与摆放、查别人的文件、脚本化 / Task-oriented walkthroughs |
+| [覆盖范围 docs/coverage.md](docs/coverage.md) | 每个 G/M 码 modeled / known-skip / unknown-WARN 三态、每机型 unknown 数据、PASS 的含义边界 / Every G/M code in three states, per-machine unknown data, what PASS does and does not mean |
 | [检查与结论参考 docs/checks.md](docs/checks.md) | 每项检查的触发条件、严重度与处置；伸出长出处层级表 / Every check: what fires it, severity, what to do; the stickout tier table |
 | [配置（插件） docs/configuration.md](docs/configuration.md) | 机型/单机插件、选择规则、继承与绑定、实测数据从哪来 / Plugin configs: selection, inheritance, where measured numbers come from |
 | [运行日志审计 docs/runlog-audit.md](docs/runlog-audit.md) | `nccheck audit`：TL0 提取、漂移哨兵、K 锚点、盒证伪 / The runlog audit in depth |
